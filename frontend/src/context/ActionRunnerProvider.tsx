@@ -278,7 +278,8 @@ export interface RunnerContextValue {
   // runWorkflow / runAi 单点发生，读取经 useActionUsage(bucket)——各视图与侧栏共用这一份，
   // 跑一次即所有排序同步刷新。
   usage: UsageByBucket;
-  runAction: (id: string, params?: Record<string, any>, background?: boolean, literalKeys?: string[]) => Promise<void>;
+  // append：tree 点击（目标 === currentId）专用——保留现有输出、新运行续接追加（见 runAction 实现）
+  runAction: (id: string, params?: Record<string, any>, background?: boolean, literalKeys?: string[], append?: boolean) => Promise<void>;
   // 上次运行时实际使用的 params（按 id 索引，action / workflow / ai 共用）。空对象表示无参运行过。
   // 存在即代表"跑过至少一次"，OutputToolbar / WorkflowView 据此显示再跑入口。
   lastRunParams: Record<string, Record<string, string>>;
@@ -485,9 +486,14 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
   //        丢几条取决于 Wails 的乱序投递窗口有多宽。可见后果的天花板：被丢的若是一次
   //        logcat 重放的 head 帧而 chunk 仍被应用，日志列表照常出行，只是 matched/total
   //        与 tag 直方图停在旧值；下一次改规则或清空触发新重放即自愈——不破坏事件协议。
-  const resetSeqState = (nextSeq = 0) => {
+  // 只重置两套 seq 队列（不动 treeSeqRef）：追加模式保留既有树帧行，treeSeq 打回 0
+  // 会让树帧行的 React key 与新行冲突（见 runAction 的 append 分支）。
+  const resetSeqOnly = (nextSeq = 0) => {
     seqStateRef.current = { nextSeq, pending: new Map() };
     seqGateRef.current = { nextSeq, pending: new Map(), consumed: new Set() };
+  };
+  const resetSeqState = (nextSeq = 0) => {
+    resetSeqOnly(nextSeq);
     // 行桶已清/将清，树帧 id 从头计（与 lines 状态同步重置，避免 key 冲突隐患）
     treeSeqRef.current = 0;
   };
@@ -1023,7 +1029,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId]);
 
-  const runAction = async (id: string, params: Record<string, any> = {}, background = false, literalKeys: string[] = []) => {
+  const runAction = async (id: string, params: Record<string, any> = {}, background = false, literalKeys: string[] = [], append = false) => {
     const action = actions.find((a) => a.id === id);
     const resolved = resolveActionParams(action?.params, globalConfig, params);
     const ignored = action?.stream === "logcat" && hasValidLogcatFilter(resolved.FILTER) ? ["TAG"] : [];
@@ -1049,29 +1055,44 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     // background=true（grid 卡片 run 按钮）：只登记 runningIds 驱动徽标，不切视图/不清输出，
     // 用户留在 grid 继续操作；要看输出就点卡片本体走前台路径（单缓冲不恢复是已知限制）。
     if (!background) {
-      setLines([]);
-      resetSeqState(1); // 新一轮运行：后端序号从 1 起，不用哨兵（乱序首帧仍正确挂 pending）
-      setCurrentId(id);
-      setStatus("running");
-      setExitInfo(null);
-      setSelectedPreset(null);
-      // 点火即关表单抽屉：输出属于主区视图（output / logcat），不再有「发射态」。
-      setFormSheetOpen(false);
-      if (action?.stream === "logcat") {
-        logcatBufferRef.current = [];
-        setLogcatEntries([]);
-        // 把本次运行的服务端预过滤参数带入面板规则（映射见 ruleFromParams）。
-        // 初始规则后端已从同一 params 编译，登记 synced 后防抖不再重复下发。
-        const rule = ruleFromParams(effectiveParams);
-        logcatRuleSyncedRef.current = rule;
-        setLogcatRuleState(rule);
-        setLogcatStats({ matched: 0, total: 0 });
-        setLogcatTagHist([]);
-        setLogcatReplaceSeq(0);
-        setLogcatFilterError("");
-        setView("logcat");
+      if (append) {
+        // 追加模式（tree 点击下载，OutputLines 在目标 === currentId 时传入）：
+        // 保留树帧与既有输出，本次运行从 seq=1 起号续接其下。
+        // 只重置 seq 队列——treeSeqRef 保留，树帧行已占 key，打回 0 会冲突。
+        resetSeqOnly(1);
+        setStatus("running");
+        setExitInfo(null);
+        // 批次运行头：一条行标记本次下载的条目数与时间，逐批可读（Q6）。
+        const count = String(effectiveParams.INNER_PATH ?? "").split("\n").filter((s) => s.trim()).length || 1;
+        setLines((prev) => [...prev, {
+          kind: "text",
+          text: t("tree.appendHeader", { count, time: new Date().toLocaleTimeString() }),
+        }]);
       } else {
-        setView("output");
+        setLines([]);
+        resetSeqState(1); // 新一轮运行：后端序号从 1 起，不用哨兵（乱序首帧仍正确挂 pending）
+        setCurrentId(id);
+        setStatus("running");
+        setExitInfo(null);
+        setSelectedPreset(null);
+        // 点火即关表单抽屉：输出属于主区视图（output / logcat），不再有「发射态」。
+        setFormSheetOpen(false);
+        if (action?.stream === "logcat") {
+          logcatBufferRef.current = [];
+          setLogcatEntries([]);
+          // 把本次运行的服务端预过滤参数带入面板规则（映射见 ruleFromParams）。
+          // 初始规则后端已从同一 params 编译，登记 synced 后防抖不再重复下发。
+          const rule = ruleFromParams(effectiveParams);
+          logcatRuleSyncedRef.current = rule;
+          setLogcatRuleState(rule);
+          setLogcatStats({ matched: 0, total: 0 });
+          setLogcatTagHist([]);
+          setLogcatReplaceSeq(0);
+          setLogcatFilterError("");
+          setView("logcat");
+        } else {
+          setView("output");
+        }
       }
     }
     // 注册持久 done 订阅：无论用户是否切走，done 回调都能正确标记该 id 结束（清 runningIds）
@@ -1086,6 +1107,10 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
       // 恰好就是「回到运行视图」的目标态，直接保留——这样点运行中的动作会回到其输出界面
       // 且停止按钮可用，而不是把 UI 打成 error 并写一行「启动失败」。
       if (String(e).includes("正在运行")) {
+        // append 分支：gate 已重置为 1，正在跑的那轮后续 seq 会卡死——以哨兵 0
+        // 重对齐回到它的实际号段（syncGateBaseline）；同时 lines 里多余的运行头
+        // 由下一次真实运行覆盖，这里不做回滚。
+        if (append) resetSeqOnly(0);
         return;
       }
       if (!background) {
