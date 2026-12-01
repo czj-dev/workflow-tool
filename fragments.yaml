@@ -4,11 +4,13 @@ fragments:
       tags:
         - Lanv
         - AIBOX
+      color: violet
     - title: AI-BOX Agent
       content: lnav -c ":filter-in SseAgentBridge" -c ":filter-in SseCarCommandProcessor" -c ":filter-in CarManualStreamAgentVM" -c ":filter-in TinnoveIpc"  -c ":filter-in CarManualStreamAgentScene" -c ":filter-in SseAgentStreamRouter"  -c ":filter-in R4Arbiter" -q ${PATH}
       tags:
         - Lanv
         - AIBOX
+      color: violet
     - title: Rg 过滤 ASR 所在文件
       content: ' rg -lz "getAsrText: ${TEXT}"'
       tags:
@@ -29,6 +31,7 @@ fragments:
         adb shell am force-stop com.baidu.che.codriver
       tags:
         - adb
+      color: green
     - title: 任务大师环境日志
       content: CUISkillHandler
       tags:
@@ -41,10 +44,12 @@ fragments:
       content: lnav -c ":filter-in initService"  -c  ":filter-in SemanticDispatcher:"  -c ":filter-in playTTsFullParams"    -q ${PATH}
       tags:
         - Lanv
+      color: violet
     - title: 梧桐日志预览平台
       content: https://portal.auto-pai.com/spm-data/#/browse?path=autopai-tlc/platform/C5181/log/${LOG_FILE}
       tags:
         - Link
+      color: blue
     - title: App 信息上传
       content: 'DVR_CarAppInfoRequest.*?:|DVR_okhttp.OkHttpClient.*?:'
       tags:
@@ -67,6 +72,7 @@ fragments:
         adb shell dumpsys package com.baidu.che.codriver | grep -E "RECORD_AUDIO|ACCESS_FINE_LOCATION" -A2
       tags:
         - adb
+      color: cyan
     - title: Asr_sn_filter_final
       content: vrsdk_AsrEngine_\d+:\s+asrResultInfo\s+sn:\s*(\S+)\s+(offline|online)\s+asr:\s*(.+?)\s+(final)_result(?:\s+(\S+))?\s*$
       tags:
@@ -75,10 +81,12 @@ fragments:
       content: adb shell dumpsys virtualcar_service inject-virtual-event 0x31400231 0 1
       tags:
         - adb
+      color: green
     - title: 电源挡位  0x1 = LOCK, 0x2 = OFF,0x3 = ACC, 0x4 = ON,0x5 = START
       content: adb shell dumpsys virtualcar_service inject-virtual-event 0x31400201 0 4
       tags:
         - adb
+      color: green
     - title: 热词
       content: 'setHotWordWithCallBack - appId:'
       tags:

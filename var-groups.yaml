@@ -1,0 +1,18 @@
+groups:
+    - name: User
+      color: amber
+      keys:
+        - USER
+        - DOCS
+    - name: Docs
+      color: cyan
+      keys:
+        - LOGS_DIR
+        - OUTPUT_DIR
+    - name: Speeech
+      color: violet
+      keys:
+        - VOICE_DEBUG_OUTPUT
+        - VOICE_RELEASE_OUTPUT
+        - XDZS_RESROUCE_DIR
+        - XDZS_SPEECH_DIR
