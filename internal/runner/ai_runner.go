@@ -17,25 +17,28 @@ const piProviderPrefix = "workflow-tool/"
 // （已由 airun.Build 展开），Runner 不再做变量替换；PiBin / Model / AgentDir /
 // SessionDir 同为 Build 层解析后的终值（airun 的 resolvePiBin 与三键校验产出）。
 type AIConfig struct {
-	PiBin        string            // pi 可执行路径（AI_PI_BIN > <BaseDir>/pi/pi > PATH）
-	Model        string            // 模型 id（config.yaml AI_MODEL，argv 带 provider 前缀）
-	Rules        string            // 无人值守守则全文（airun.LoadRules 读取）
-	SystemPrompt string            // 任务的 system（角色与纪律），可为空
-	Prompt       string            // 用户提示词，写入子进程 stdin
-	Resume       string            // 非空则作为 --session <sessionId> 续接上次会话
-	Cwd          string            // 工作目录（空则继承父进程）
-	Timeout      time.Duration     // 超时
-	Env          map[string]string // 额外环境变量（任务 env + workflow/step 注入）
+	SubagentModel string            // 规范化的子代理模型引用，空串继承父会话
+	PiBin         string            // pi 可执行路径（AI_PI_BIN > <BaseDir>/pi/pi > PATH）
+	Model         string            // 模型 id（config.yaml AI_MODEL，argv 带 provider 前缀）
+	Rules         string            // 无人值守守则全文（airun.LoadRules 读取）
+	SystemPrompt  string            // 任务的 system（角色与纪律），可为空
+	Prompt        string            // 用户提示词，写入子进程 stdin
+	Resume        string            // 非空则作为 --session <sessionId> 续接上次会话
+	Cwd           string            // 工作目录（空则继承父进程）
+	Timeout       time.Duration     // 超时
+	Env           map[string]string // 额外环境变量（任务 env + workflow/step 注入）
 	// Inputs 是进入子进程 env 的变量源（config.yaml + 已声明的输入），供 pi 经
 	// models.json 的 ${AI_AUTH_KEY} 插值在请求时读取。保留运行参数 prompt/system/resume
 	// 不在其中：大段提示词不该进子进程环境。
 	Inputs map[string]any
 	// SkillDirs 是任务绑定的 skill 源目录（零拷贝，--skill <dir> 直读，不复制）。
 	SkillDirs []string
-	// AgentDir 是 hermetic agent 目录（<BaseDir>/pi-agent，Build 负责建目录与写
-	// models.json）：pi 没有 CLI flag，官方机制是 env PI_CODING_AGENT_DIR
-	//（configuration.md），由 Run 注入子进程环境，用户自己的 ~/.pi 不生效。
+	// AgentDir 是本次运行专属的 hermetic agent 目录（由 Build 创建并复制
+	// pi-agent 的扩展与代理定义）：pi 没有 CLI flag，官方机制是 env
+	// PI_CODING_AGENT_DIR（configuration.md），由 Run 注入子进程环境。
 	AgentDir string
+	// CleanupAgentDir 在本次运行结束后删除专属 agent 目录。
+	CleanupAgentDir func()
 	// BaseDir 是应用目录（exe 同级）：定位 bin/ 工具注入 PATH（与 ShellRunner 相同语义）。
 	BaseDir string
 	// SessionDir 是 hermetic 会话目录（<BaseDir>/pi-sessions，--session-dir argv）。
@@ -67,6 +70,9 @@ func (r *AIRunner) Run(ctx context.Context, _ map[string]any, emit EmitFunc) Res
 	start := time.Now()
 
 	cfg := r.Cfg
+	if cfg.CleanupAgentDir != nil {
+		defer cfg.CleanupAgentDir()
+	}
 	// Build 层前置行先于一切失败路径 emit（skill 报告 / 配置警告），不经 pi 输出解析
 	if emit != nil {
 		for _, w := range cfg.BuildWarnings {
@@ -187,18 +193,17 @@ func buildPICommand(cfg AIConfig) *exec.Cmd {
 }
 
 // piEnv 构造子进程 env：通用 buildEnv（父 env + Inputs + cfg.Env + bin/ 注入）之上把
-// hermetic agent 目录映射为 PI_CODING_AGENT_DIR。复制 cfg.Env 后写入，不污染调用方的
-// 映射；AgentDir 为空时不注入（共享的 buildEnv 保持零改动）。
+// 最后写入 pi 专用变量，避免被宿主环境、输入或任务 env 覆盖。
 func piEnv(cfg AIConfig) []string {
-	if cfg.AgentDir == "" {
-		return buildEnv(cfg.Inputs, cfg.Env, filepath.Join(cfg.BaseDir, binDirName))
+	env := buildEnv(cfg.Inputs, cfg.Env, filepath.Join(cfg.BaseDir, binDirName))
+	if cfg.AgentDir != "" {
+		env = append(env, "PI_CODING_AGENT_DIR="+cfg.AgentDir)
 	}
-	merged := make(map[string]string, len(cfg.Env)+1)
-	for k, v := range cfg.Env {
-		merged[k] = v
-	}
-	merged["PI_CODING_AGENT_DIR"] = cfg.AgentDir
-	return buildEnv(cfg.Inputs, merged, filepath.Join(cfg.BaseDir, binDirName))
+	return append(env,
+		"SUBAGENT_MODEL="+cfg.SubagentModel,
+		"WORKFLOW_TOOL_SUBAGENT=0",
+		"WORKFLOW_TOOL_AI_RULES="+cfg.Rules,
+	)
 }
 
 // joinSystemPrompt 把无人值守守则与任务 system 合成一段：守则在前（所有任务通用的

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -388,5 +389,30 @@ func TestAIRunner_FixtureReplay(t *testing.T) {
 	}
 	if res.Outputs["input_tokens"] != "1298" || res.Outputs["output_tokens"] != "36" || res.Outputs["total_tokens"] != "1334" {
 		t.Fatalf("tokens = %q/%q/%q", res.Outputs["input_tokens"], res.Outputs["output_tokens"], res.Outputs["total_tokens"])
+	}
+}
+
+func TestPIEnvProtectsSubagentConfig(t *testing.T) {
+	t.Setenv("SUBAGENT_MODEL", "ambient")
+	t.Setenv("WORKFLOW_TOOL_SUBAGENT", "1")
+	for _, selector := range []string{"", "workflow-tool/S"} {
+		cfg := AIConfig{
+			SubagentModel: selector,
+			Rules:         "本次运行守则",
+			Inputs:        map[string]any{"SUBAGENT_MODEL": "param"},
+			Env:           map[string]string{"SUBAGENT_MODEL": "yaml", "WORKFLOW_TOOL_SUBAGENT": "1", "WORKFLOW_TOOL_AI_RULES": "yaml"},
+		}
+		cmd := &exec.Cmd{Env: piEnv(cfg)}
+		values := map[string]string{}
+		for _, entry := range cmd.Environ() {
+			key, value, _ := strings.Cut(entry, "=")
+			values[key] = value
+		}
+		if values["SUBAGENT_MODEL"] != selector || values["WORKFLOW_TOOL_SUBAGENT"] != "0" {
+			t.Fatalf("管理变量值错误，SUBAGENT_MODEL=%q，WORKFLOW_TOOL_SUBAGENT=%q", values["SUBAGENT_MODEL"], values["WORKFLOW_TOOL_SUBAGENT"])
+		}
+		if values["WORKFLOW_TOOL_AI_RULES"] != cfg.Rules {
+			t.Fatal("子代理应收到本次运行的无人值守守则")
+		}
 	}
 }

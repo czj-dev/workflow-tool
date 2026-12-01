@@ -10,6 +10,7 @@ const { mockListActions, mockRunAction, mockOn } = vi.hoisted(() => ({
 
 vi.mock("../../bindings/workflow-tool/internal/api/service.js", () => ({
   ListActions: mockListActions,
+  UpdateLogcatFilter: vi.fn().mockResolvedValue(undefined),
   ListAiTasks: vi.fn().mockResolvedValue({ tasks: [], errors: [] }),
   RunAction: mockRunAction,
   CancelAction: vi.fn(),

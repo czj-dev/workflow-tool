@@ -2,9 +2,11 @@ package airun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"workflow-tool/internal/ai"
 	"workflow-tool/internal/registry"
+	"workflow-tool/internal/runner"
 )
 
 // loadTask 解析一份 AI 任务定义，造出 Build 需要的 LoadedTask（不校验 skills 引用）。
@@ -119,7 +122,7 @@ env:
 	if cfg.Model != "M-TEST" {
 		t.Errorf("Model = %q", cfg.Model)
 	}
-	if cfg.AgentDir != filepath.Join(baseDir, "pi-agent") || cfg.SessionDir != filepath.Join(baseDir, "pi-sessions") {
+	if filepath.Dir(cfg.AgentDir) != filepath.Join(baseDir, "pi-agent") || cfg.SessionDir != filepath.Join(baseDir, "pi-sessions") {
 		t.Errorf("hermetic 目录 = %q / %q", cfg.AgentDir, cfg.SessionDir)
 	}
 	// 子进程 env 的变量源：config.yaml + 已声明的输入；保留运行参数不在其中
@@ -406,7 +409,7 @@ func TestBuildSecretKeySkipsVars(t *testing.T) {
 		t.Fatalf("子进程 env 应保留 AI_AUTH_KEY（models.json 插值用）, got %v", r.Cfg.Inputs["AI_AUTH_KEY"])
 	}
 	// 密钥同样不进 models.json：磁盘上只有插值字面量
-	raw, err := os.ReadFile(filepath.Join(baseDir, "pi-agent", "models.json"))
+	raw, err := os.ReadFile(filepath.Join(r.Cfg.AgentDir, "models.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +479,7 @@ func TestBuildAuthOverridesGlobal(t *testing.T) {
 		}
 	}
 	// models.json 用 auth 的 baseURL，密钥仍只留插值字面量
-	raw, err := os.ReadFile(filepath.Join(baseDir, "pi-agent", "models.json"))
+	raw, err := os.ReadFile(filepath.Join(r.Cfg.AgentDir, "models.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +621,7 @@ func TestBuildThenRun(t *testing.T) {
 	if r.Cfg.Timeout != 5*time.Second {
 		t.Errorf("Timeout = %v want 5s", r.Cfg.Timeout)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "pi-agent", "models.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(r.Cfg.AgentDir, "models.json")); err != nil {
 		t.Fatalf("models.json 未写入 agent 目录: %v", err)
 	}
 	res := r.Run(context.Background(), nil, func(string, string) {})
@@ -627,5 +630,164 @@ func TestBuildThenRun(t *testing.T) {
 	}
 	if res.Stdout != "完成" {
 		t.Fatalf("Stdout = %q want %q", res.Stdout, "完成")
+	}
+	if _, err := os.Stat(r.Cfg.AgentDir); !os.IsNotExist(err) {
+		t.Fatalf("Run 完成后应清理运行级 agent 目录: %v", err)
+	}
+}
+
+func TestBuildCleansAgentDirectoryWhenSkillResolutionFails(t *testing.T) {
+	dir := t.TempDir()
+	lt := loadTask(t, "id: demo\ntitle: 演示\nprompt: hi\nskills: [missing]\n")
+	_, err := Build(context.Background(), lt, Deps{
+		BaseDir: dir,
+		SkillDirs: func([]string) ([]string, error) {
+			return nil, errors.New("skill missing")
+		},
+	}, Options{Global: piGlobal(t, dir, "")})
+	if err == nil || !strings.Contains(err.Error(), "skill missing") {
+		t.Fatalf("SkillDirs 失败应原样返回: %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, piAgentDirName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".run-") {
+			t.Fatalf("Build 失败后不应残留运行目录: %s", entry.Name())
+		}
+	}
+}
+
+func TestEnvInputsExcludesUnknownAgentConfig(t *testing.T) {
+	global, err := mergedGlobal(map[string]string{"AI_CUSTOM": "from-config"}, func() (map[string]string, error) {
+		return map[string]string{
+			cfgKeyAuthKey:   "test-key",
+			"AI_FUTURE_KEY": "must-not-reach-pi",
+			"AI_CUSTOM":     "must-not-override-config",
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := envInputs(global, map[string]any{"TOPIC": "Go"})
+	if _, ok := inputs["AI_FUTURE_KEY"]; ok {
+		t.Fatal("未知 auth 字段不应进入 pi 环境")
+	}
+	for key, want := range map[string]any{cfgKeyAuthKey: "test-key", "AI_CUSTOM": "from-config", "TOPIC": "Go"} {
+		if inputs[key] != want {
+			t.Errorf("pi 环境字段 %q 缺失或错误", key)
+		}
+	}
+}
+
+func TestBuildUsesIsolatedAgentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	lt := loadTask(t, "id: demo\ntitle: 演示\nprompt: hi\n")
+	firstGlobal := piGlobal(t, dir, "")
+	firstGlobal[cfgKeyBaseURL] = "http://first.example/v1"
+	firstGlobal[cfgKeyModel] = "first-model"
+	secondGlobal := piGlobal(t, dir, "")
+	secondGlobal[cfgKeyBaseURL] = "http://second.example/v1"
+	secondGlobal[cfgKeyModel] = "second-model"
+
+	results := make(chan *runner.AIRunner, 2)
+	errs := make(chan error, 2)
+	for _, global := range []map[string]string{firstGlobal, secondGlobal} {
+		go func(global map[string]string) {
+			r, err := Build(context.Background(), lt, Deps{BaseDir: dir}, Options{Global: global})
+			results <- r
+			errs <- err
+		}(global)
+	}
+
+	built := make([]*runner.AIRunner, 0, 2)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+		built = append(built, <-results)
+	}
+	if built[0].Cfg.AgentDir == built[1].Cfg.AgentDir {
+		t.Fatalf("并发运行不应共享 AgentDir: %q", built[0].Cfg.AgentDir)
+	}
+	for _, want := range []string{"first-model", "second-model"} {
+		found := false
+		for _, r := range built {
+			data, err := os.ReadFile(filepath.Join(r.Cfg.AgentDir, "models.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("隔离目录中未找到模型 %q", want)
+		}
+	}
+}
+
+func TestBuildSubagentModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, global, auth, selector, extraID string
+		invalid                               bool
+	}{
+		{name: "缺省"},
+		{name: "同模型", auth: "M-TEST", selector: "workflow-tool/M-TEST"},
+		{name: "用户配置覆盖", global: "old", auth: " S ", selector: "workflow-tool/S", extraID: "S"},
+		{name: "全局回退", global: "fallback", selector: "workflow-tool/fallback", extraID: "fallback"},
+		{name: "本 provider", auth: "workflow-tool/org/sub", selector: "workflow-tool/org/sub", extraID: "org/sub"},
+		{name: "其他 provider", auth: "other/M", selector: "other/M"},
+		{name: "非法空格", auth: "bad model", invalid: true},
+		{name: "空 ID", auth: "workflow-tool/", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			global := piGlobal(t, dir, "")
+			global[registry.SubagentModelKey] = tc.global
+			lt := loadTask(t, "id: demo\ntitle: 演示\nprompt: hi\n")
+			r, err := Build(context.Background(), lt, Deps{
+				BaseDir: dir,
+				AgentConfig: func() (map[string]string, error) {
+					return map[string]string{registry.SubagentModelKey: tc.auth}, nil
+				},
+			}, Options{Global: global})
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), registry.SubagentModelKey) {
+					t.Fatalf("非法模型应早失败: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Cfg.SubagentModel != tc.selector {
+				t.Fatalf("selector = %q, want %q", r.Cfg.SubagentModel, tc.selector)
+			}
+			if global[registry.SubagentModelKey] != tc.global {
+				t.Fatal("修改了输入配置")
+			}
+			raw, err := os.ReadFile(filepath.Join(r.Cfg.AgentDir, "models.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var models piModelsFile
+			if err := json.Unmarshal(raw, &models); err != nil {
+				t.Fatal(err)
+			}
+			var provider piProviderCfg
+			if err := json.Unmarshal(models.Providers[piProviderID], &provider); err != nil {
+				t.Fatal(err)
+			}
+			want := []piProviderModel{{ID: "M-TEST"}}
+			if tc.extraID != "" {
+				want = append(want, piProviderModel{ID: tc.extraID})
+			}
+			if !reflect.DeepEqual(provider.Models, want) || provider.APIKey != "${AI_AUTH_KEY}" {
+				t.Fatalf("provider = %+v, want models %v 和密钥插值", provider, want)
+			}
+		})
 	}
 }

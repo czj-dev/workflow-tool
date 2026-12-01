@@ -171,7 +171,7 @@ Agent 进程的工作目录，模板。不写或展开后为空 = 应用目录�
 查找顺序（先命中先用）：
 
 1. **本次输入**（已声明参数的终值）
-2. **全局配置**（`config.yaml` 键值对；AI 三键已从 auth.json 并入——`AI_AUTH_KEY` 除外，防泄漏见「运行机制」）
+2. **全局配置**（`config.yaml` 键值对，已并入 `auth.json` 的非空配置。`AI_AUTH_KEY` 除外，见「运行机制」）
 3. **内置变量**（`CURRENT_DATE` / `CURRENT_TIME` / `ADB_SERIAL`，见 [action.md](action.md) 的「内置变量」）
 4. **环境变量**（应用进程自己的环境）
 
@@ -181,7 +181,7 @@ Agent 进程的工作目录，模板。不写或展开后为空 = 应用目录�
 
 1. **本次传入**——键出现即算传入，空值也保留，不回落默认值
 2. **定义里的 `default`**
-3. **`config.yaml` 同名值**（AI 三键已并入 auth.json 的非空值）
+3. **`config.yaml` 同名值**（已并入 `auth.json` 的非空配置）
 
 - **默认值按声明顺序展开**：靠后的默认值引用靠前的参数时，拿到的是靠前的终值。
 
@@ -210,7 +210,7 @@ AI 任务运行时没有人盯着，所以每次运行都带一份运行环境�
 你运行在无人值守的 headless 进程里：没有人回答你的提问，也没有人替你确认操作。下面三条描述的是本次运行的环境，与你承担的角色无关。
 
 1. 无人可问，自行决断。需要澄清或确认时不要提问、不要等待，按最可能的理解继续，并在结论中写明你做了哪些假设。
-2. 进程退出即任务结束。你只有这一次调用：禁止使用定时唤醒、循环调度、后台子代理等异步续跑机制，它们会让任务被提前判定完成。所有工作必须在当前进程内同步串行完成。
+2. 进程退出即任务结束。禁止使用定时唤醒、循环调度和后台子代理等在本次调用结束后继续运行的机制。若有 subagent 工具，可派发子任务，等待它返回后再提交结论。
 3. 一律使用绝对路径。脚本与命令用绝对路径调用，不依赖当前工作目录，也不要用切换目录代替绝对路径。
 ```
 
@@ -218,20 +218,23 @@ AI 任务运行时没有人盯着，所以每次运行都带一份运行环境�
 - 运行时守则在前、`system` 在后，合成一份系统提示，经单个 `--append-system-prompt` 传给 pi
 - 配套的固定 flag `--no-approve`：pi 没有审批机制，该 flag 让它忽略信任门控的项目本地配置与资源，无人值守运行不受阻也不新增审批机制（[ADR-0007](adr/0007-unattended-ai-runs.md) 的前提不变）。任务因此拥有与当前用户相同的权限，`cwd` 指向哪里要自己把关
 
-## 配置（Agent 三键）
+- 自定义 `ai-rules.md` 按原文生效。如果文件仍要求所有工作在当前进程内完成，启用 `subagent` 前应调整该约束
 
-三键是**用户级**配置：不写 exe 同级的 `config.yaml`，也不随应用打包分发。
+## 配置（Agent）
+
+Agent 的三项必填配置和可选的子代理模型都保存在**用户级** `auth.json` 中，随应用发布的文件无需包含这些配置。
 
 | 键 | 说明 |
 |----|------|
 | `AI_BASE_URL` | OpenAI 兼容端点地址，含 `/v1` 路径（如 `https://oneapi.example.com:8000/v1`） |
 | `AI_AUTH_KEY` | 端点密钥 |
 | `AI_MODEL` | 模型名（如 `GLM-5.3-Flash`） |
+| `SUBAGENT_MODEL` | 可选，`workflow-tool` provider 下的裸模型 ID，或 `provider/ID`。网关 ID 自带斜杠时写 `workflow-tool/<完整 ID>`。 |
 
-- **存放**：`~/.workflow-tool/auth.json`，JSON 对象、键名沿用上表。0600 权限、原子写（临时文件 + rename）；根目录可被 env `WORKFLOW_TOOL_USER_HOME` 覆盖。文件缺失视为三键全空，内容损坏则构造早失败
-- **编辑**：设置页「Agent」分类的三个字段（密钥为密码框），保存即落盘；直接改文件同样即生效——每次运行现读该文件
-- **合并与回退**：auth.json 的非空键覆盖 `config.yaml` 同名键；留在 `config.yaml` 的三键仍作为回退生效，但每次运行发一条迁移提示的 BuildWarning；合并后任一键为空 → 构造早失败（见「运行机制」#2）
-- **`AI_PI_BIN` 不在三键之列**：pi 可执行路径仍配置在 `config.yaml`
+- **存放**在 `~/.workflow-tool/auth.json`，JSON 对象的键名沿用上表。以 0600 权限原子写入（临时文件 + rename），根目录可用环境变量 `WORKFLOW_TOOL_USER_HOME` 覆盖。文件缺失视为配置全空，内容损坏则构造早失败
+- **编辑**时在设置页「Agent」分类填写（密钥为密码框），保存即落盘。也可以直接编辑文件，每次运行都会重新读取
+- **合并与回退**时，`auth.json` 的非空键覆盖 `config.yaml` 同名键。`config.yaml` 里的非空 Agent 配置会在每次运行时触发迁移提示（BuildWarning）。`SUBAGENT_MODEL` 在用户级留空时回退到 `config.yaml`，两处均为空时默认使用父会话模型。合并后缺少任一必填键则构造早失败（见「运行机制」#2）
+- **`AI_PI_BIN`** 仍在 `config.yaml` 中配置
 
 ## 运行机制
 
@@ -246,7 +249,7 @@ AI 任务运行时没有人盯着，所以每次运行都带一份运行环境�
    ```
 
 4. **不经 shell**：系统提示是独立 argv，提示词写入子进程 stdin——多行、引号、`$` 零转义风险。
-5. **hermetic**：应用目录下的 `pi-agent/` 经 env `PI_CODING_AGENT_DIR` 指给 pi（用户自己的 `~/.pi` 不生效），构造层在其中原子写 `models.json`——provider 固定 `workflow-tool`、模型即 `AI_MODEL`、`apiKey` 写 `${AI_AUTH_KEY}` 插值字面量，密钥不落盘，请求时 pi 从子进程环境变量解析；会话存 `pi-sessions/`（`--session-dir`）。子进程环境变量，同名时靠后的覆盖靠前的：继承的应用进程环境 < `config.yaml` 全部键（含从 auth.json 并入的三键）+ 已声明参数 < 任务 `env`（作为工作流步骤时再叠 workflow `env` < step `env`）。保留运行参数不进入环境变量；`AI_AUTH_KEY` 只出现在子进程环境里，不进提示词模板的查找源（防泄漏）。
+5. **hermetic**：应用目录下的 `pi-agent/` 是扩展、代理定义和外部 provider 配置的资源源目录，pi 通过每次运行独立创建的 `pi-agent/.run-*` 快照读取配置（用户自己的 `~/.pi` 不生效）。构造层把资源复制到运行快照，并在其中原子写入本次运行的 `models.json`，为 `workflow-tool` provider 注册 `AI_MODEL` 和可选的同 provider 子代理模型 ID，重复时只注册一次，同时保留资源源目录里的其他 provider 和根字段。运行结束后删除快照。外部 provider 的模型和凭据由 pi 自行解析。`apiKey` 只写 `${AI_AUTH_KEY}` 插值字面量，请求时 pi 从子进程环境变量解析。会话存 `pi-sessions/`（`--session-dir`）。子进程环境变量按继承的应用进程环境 < `config.yaml` 全部键（含从 `auth.json` 并入的配置）+ 已声明参数 < 任务 `env` 的顺序覆盖（作为工作流步骤时再叠 workflow `env` < step `env`）。pi 专用变量最后注入，其中 `SUBAGENT_MODEL` 使用构造层解析后的模型引用。保留运行参数不进入环境变量。`AI_AUTH_KEY` 只出现在子进程环境里，不进提示词模板的查找源（防泄漏）。
 6. **超时**：任务自己的 `timeout`。超时终止进程，运行失败：「AI 运行超时（上限 …），进程已终止；可用 resume 续接该会话重跑」。
 7. **退出码与失败判定**：pi 的模型层失败不产生非零退出码——exit 0 但流内 `stopReason` 为 error / aborted（或 agent 中止）判失败，ExitCode 记 -1、原因文案推到 stderr；进程自身错误（启动失败 / 超时 / 取消）优先于流内判定；构造阶段失败为 -1。pi 自带的最多 3 次内部重试不影响该判定。
 
@@ -270,6 +273,27 @@ AI 任务运行时没有人盯着，所以每次运行都带一份运行环境�
 | `cost_usd` | 本次费用 | 收到 usage 读数时（`message_end` 收口；网关不报价格时为 0，属正常值） |
 | `input_tokens` / `output_tokens` / `total_tokens` | token 用量 | 收到 usage 读数时（同上） |
 | `exit_code` / `success` / `stdout` / `stderr` | 通用产出，同动作；`stdout` = `text`，`stderr` 恒为空串 | 总是（构造阶段失败时只有 `exit_code` 与 `success`） |
+
+## 子代理
+
+随包扩展位于可执行文件同级的 `pi-agent/extensions/subagent/`，由 pi 1.6.0 自动加载。复制普通二进制发布物时需带上该目录。macOS 应用包将它放在 `WorkflowTool.app/Contents/MacOS/` 下。旧发布物仍可运行 AI 任务，补上扩展目录后可在兼容的 pi 上使用 `subagent` 工具。
+
+在 `<BaseDir>/pi-agent/agents/` 中写入一个或多个 Markdown 定义。扩展只从该目录派发，支持单次（single）、并行（parallel）和串联（chain）三种模式。定义的 `name` 和 `description` 必填。建议用 `tools` 列出所需工具，支持逗号分隔的字符串或 YAML 数组。
+
+```markdown
+---
+name: summary
+description: 总结输入文本
+tools: [read]
+---
+把输入总结为三条事实。
+```
+
+串联派发时，任务文本中的 `{previous}` 会替换为上一步的输出。子代理优先使用定义中的 `model`，其次用设置页「Agent」的「子代理模型」（含 `config.yaml` 同名回退），最后继承父会话当前模型。定义中的 `model` 按 pi 原生模型引用解析，例如 `workflow-tool/GLM-5.3-Flash`，对应模型须已在 pi 的模型池中。
+
+父会话等待整次工具调用返回后继续。子代理与父会话使用同一个本次运行的 agent 快照，追加的系统提示由本次运行的守则和代理定义正文组成。父任务的 `system` 和显式绑定的 skills 仅作用于父会话。`--no-session` 关闭子会话落盘，`--offline --no-approve --no-skills` 保持无人值守启动约定。随包扩展在子进程中跳过 `subagent` 注册。失败会反映在工具结果中，父会话可继续处理。子代理拥有运行用户的系统权限，代理定义和工作目录应由部署方管理。
+
+每次 AI 运行使用独立的 `pi-agent/.run-*` 快照和 `models.json`。运行之间不会因改写模型配置而互相覆盖，运行结束后快照会被清理。
 
 ## 界面
 
@@ -393,7 +417,7 @@ CLI（`workflow-tool list` / `describe` / `run`）：
 - `run <id>`：**默认拒绝**运行 AI 任务，结果 `ai_blocked`，退出码 2——「AI 任务 "…" 不能在 CLI 里运行（用 GUI 跑，或加 --allow-ai 放行）」
 - `run <workflow>`：工作流含 AI 步骤时同样 `ai_blocked`
 - 加 `--allow-ai` 即放行：`run <id> --kind ai --allow-ai`、含 AI 步骤的 workflow 都能跑。放行是显式的，因为 AI 运行无审批门控（pi `--no-approve`）、没有交互通道——从 shell 发起它等同于定时执行有当前用户权限的代码
-- Agent 三键与 GUI 同源：CLI 读同一份 `~/.workflow-tool/auth.json`；`--base-dir` 只改 BaseDir（目标 YAML 所在的根目录），不改用户目录，要换一套密钥隔离用 `WORKFLOW_TOOL_USER_HOME`
+- CLI 与 GUI 读取同一份 Agent 配置 `~/.workflow-tool/auth.json`，包括可选的子代理模型。`--base-dir` 只改 BaseDir（目标 YAML 和 `pi-agent/` 所在的根目录）。通过 `WORKFLOW_TOOL_USER_HOME` 可另指定用户级配置目录
 - CLI 运行同样占目标锁：任务正被应用或执行器占着时返回 `target_locked`，不并发跑
 
 id 与动作、工作流重名时加 `--kind ai`。完整用法见 [internal/cli/SKILL.md](../internal/cli/SKILL.md)。
@@ -456,7 +480,7 @@ AI 任务曾是动作的第四种执行形态 `command.llm`，现已整体独立
 
 - 新增任务：在 `ai/` 新建 YAML 后**重启 exe** 生效（启动时扫描 `ai/*.yaml`）；之后在编辑器里保存任意动作或 AI 任务的 YAML 也会触发重扫
 - 修改任务：用内置 YAML 编辑器保存即重载（校验失败不写盘，`id` 不可改）；直接改文件则等重扫或重启生效
-- Agent 三键（`~/.workflow-tool/auth.json`）：设置页「Agent」分类保存即生效（每次运行现读该文件）；直接改文件同样即生效
+- 设置页「Agent」分类保存的配置（`~/.workflow-tool/auth.json`）会在下一次运行读取。也可以直接编辑该文件
 - `config.yaml`（含 `AI_PI_BIN`）：在侧栏「配置」分组的「全局配置」页里保存即生效；直接改文件需重启
 - `ai-rules.md` 每次运行前读取，改完即生效
 

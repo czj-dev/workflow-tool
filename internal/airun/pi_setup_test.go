@@ -100,7 +100,7 @@ func TestValidatePIConfig(t *testing.T) {
 func TestWritePIModels(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "models.json")
-	if err := writePIModels(dir, "http://oneapi.example/v1", "GLM-5.3-Flash"); err != nil {
+	if err := writePIModels(dir, "http://oneapi.example/v1", "GLM-5.3-Flash", ""); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -115,14 +115,18 @@ func TestWritePIModels(t *testing.T) {
 	if !ok {
 		t.Fatalf("providers 缺 %q: %s", piProviderID, raw)
 	}
-	if p.BaseURL != "http://oneapi.example/v1" || p.API != "openai-completions" {
+	var provider piProviderCfg
+	if err := json.Unmarshal(p, &provider); err != nil {
+		t.Fatal(err)
+	}
+	if provider.BaseURL != "http://oneapi.example/v1" || provider.API != "openai-completions" {
 		t.Fatalf("provider 字段不符: %+v", p)
 	}
-	if p.APIKey != "${AI_AUTH_KEY}" {
-		t.Fatalf("apiKey 应是插值字面量（密钥不落盘）, got %q", p.APIKey)
+	if provider.APIKey != "${AI_AUTH_KEY}" {
+		t.Fatalf("apiKey 应是插值字面量（密钥不落盘）, got %q", provider.APIKey)
 	}
-	if len(p.Models) != 1 || p.Models[0].ID != "GLM-5.3-Flash" {
-		t.Fatalf("models 不符: %+v", p.Models)
+	if len(provider.Models) != 1 || provider.Models[0].ID != "GLM-5.3-Flash" {
+		t.Fatalf("models 不符: %+v", provider.Models)
 	}
 	if strings.Contains(string(raw), "k-very-secret") {
 		t.Fatalf("密钥落盘: %s", raw)
@@ -133,7 +137,7 @@ func TestWritePIModels(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePIModels(dir, "http://oneapi.example/v1", "GLM-5.3-Flash"); err != nil {
+	if err := writePIModels(dir, "http://oneapi.example/v1", "GLM-5.3-Flash", ""); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || !fi.ModTime().Equal(old) {
@@ -141,7 +145,7 @@ func TestWritePIModels(t *testing.T) {
 	}
 
 	// 内容变更：重写生效
-	if err := writePIModels(dir, "http://other.example/v1", "M2"); err != nil {
+	if err := writePIModels(dir, "http://other.example/v1", "M2", ""); err != nil {
 		t.Fatal(err)
 	}
 	if raw2, _ := os.ReadFile(path); !strings.Contains(string(raw2), "other.example") || !strings.Contains(string(raw2), "M2") {
@@ -168,8 +172,20 @@ func TestSetupPI(t *testing.T) {
 	baseDir := t.TempDir()
 	bundled := fakeBin(t, filepath.Join(baseDir, "pi", "pi"))
 	t.Setenv("PATH", t.TempDir()) // 隔离 PATH，验证 bundled 路径
+	if err := os.MkdirAll(filepath.Join(baseDir, piAgentDirName, "extensions", "subagent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(baseDir, piAgentDirName, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, piAgentDirName, "extensions", "subagent", "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, piAgentDirName, "agents", "demo.md"), []byte("---\nname: demo\ndescription: demo\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	piBin, model, agentDir, sessionDir, err := setupPI(baseDir, piKeys())
+	piBin, model, agentDir, sessionDir, cleanup, err := setupPI(baseDir, piKeys(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,16 +195,28 @@ func TestSetupPI(t *testing.T) {
 	if model != "GLM-5.3-Flash" {
 		t.Fatalf("model = %q", model)
 	}
-	if agentDir != filepath.Join(baseDir, piAgentDirName) || sessionDir != filepath.Join(baseDir, piSessionDirName) {
+	if filepath.Dir(agentDir) != filepath.Join(baseDir, piAgentDirName) || sessionDir != filepath.Join(baseDir, piSessionDirName) {
 		t.Fatalf("hermetic 目录 = %q / %q", agentDir, sessionDir)
 	}
+	defer cleanup()
 	for _, d := range []string{agentDir, sessionDir} {
 		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
 			t.Fatalf("目录未创建: %s (%v)", d, err)
 		}
 	}
+	if fi, err := os.Stat(sessionDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("pi 会话目录权限应为 0700: %v %v", fi, err)
+	}
 	if _, err := os.Stat(filepath.Join(agentDir, "models.json")); err != nil {
 		t.Fatalf("models.json 未落位: %v", err)
+	}
+	for _, rel := range []string{
+		"extensions/subagent/index.ts",
+		"agents/demo.md",
+	} {
+		if _, err := os.Stat(filepath.Join(agentDir, rel)); err != nil {
+			t.Fatalf("运行级 agent 目录未复制 %s: %v", rel, err)
+		}
 	}
 
 	// 三键缺一：早失败（可执行可解析，轮到键校验），目录都不建
@@ -196,10 +224,65 @@ func TestSetupPI(t *testing.T) {
 	fakeBin(t, filepath.Join(fresh, "pi", "pi"))
 	bad := piKeys()
 	delete(bad, cfgKeyModel)
-	if _, _, _, _, err := setupPI(fresh, bad); err == nil || !strings.Contains(err.Error(), cfgKeyModel) {
+	if _, _, _, _, _, err := setupPI(fresh, bad, ""); err == nil || !strings.Contains(err.Error(), cfgKeyModel) {
 		t.Fatalf("缺键应早失败, got %v", err)
 	}
 	if fi, err := os.Stat(filepath.Join(fresh, piAgentDirName)); err == nil || fi != nil {
 		t.Fatalf("早失败不应建 agent 目录: %v", err)
+	}
+}
+
+func TestWritePIModelsPreservesOtherProviders(t *testing.T) {
+	dir := t.TempDir()
+	initial := []byte(`{"version":1,"providers":{"external":{"baseUrl":"https://external.example/v1","api":"openai-completions"}}}`)
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePIModels(dir, "http://127.0.0.1:8000/v1", "main", ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	var providers map[string]json.RawMessage
+	if err := json.Unmarshal(document["providers"], &providers); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := providers["external"]; !ok {
+		t.Fatalf("其他 provider 被覆盖: %s", data)
+	}
+	if _, ok := document["version"]; !ok {
+		t.Fatalf("根字段被覆盖: %s", data)
+	}
+}
+
+func TestWritePIModelsRemovesClearedSubagent(t *testing.T) {
+	dir := t.TempDir()
+	const baseURL = "http://127.0.0.1:8000/v1"
+	if err := writePIModels(dir, baseURL, "main", "old-sub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePIModels(dir, baseURL, "main", ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file piModelsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	var provider piProviderCfg
+	if err := json.Unmarshal(file.Providers[piProviderID], &provider); err != nil {
+		t.Fatal(err)
+	}
+	if models := provider.Models; len(models) != 1 || models[0].ID != "main" {
+		t.Fatalf("清空后的模型列表 = %+v", models)
 	}
 }

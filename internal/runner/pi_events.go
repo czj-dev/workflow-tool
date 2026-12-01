@@ -100,8 +100,9 @@ type piLine struct {
 	// agent_settled
 	Aborted *bool `json:"aborted"`
 	// tool_execution_end
-	ToolCallID string        `json:"toolCallId"`
-	Result     *piToolResult `json:"result"`
+	ToolCallID  string        `json:"toolCallId"`
+	Result      *piToolResult `json:"result"`
+	ToolIsError *bool         `json:"isError"`
 }
 
 // piEventParser 是一次 pi 运行的重组状态机（阶段 0 原型 state.feed 的 runner 形态）。
@@ -151,7 +152,7 @@ func (p *piEventParser) feed(raw string, emit EmitFunc) {
 	case "message_end":
 		p.feedMessageEnd(l.Message)
 	case "tool_execution_end":
-		p.emitToolResult(l.ToolCallID, l.Result, emit)
+		p.emitToolResult(l.ToolCallID, l.Result, l.ToolIsError, emit)
 	case "agent_settled":
 		// agent 中止：pi 仍 exit 0 的另一条流内失败路径；已有更早的错误时不覆盖
 		if l.Aborted != nil && *l.Aborted && !p.hasErr {
@@ -250,7 +251,7 @@ func (p *piEventParser) emitToolCall(tc *piToolCall, emit EmitFunc) {
 // emitToolResult 推送工具结果：payload 形如 {"id","content","isError"}。
 // content 原样透传（字符串或块数组，前端 extractContent 兼容两种）；无 id 时
 // 跳过（防配对悬挂）。
-func (p *piEventParser) emitToolResult(id string, res *piToolResult, emit EmitFunc) {
+func (p *piEventParser) emitToolResult(id string, res *piToolResult, eventIsError *bool, emit EmitFunc) {
 	if emit == nil || id == "" {
 		return
 	}
@@ -259,6 +260,9 @@ func (p *piEventParser) emitToolResult(id string, res *piToolResult, emit EmitFu
 	if res != nil {
 		content = res.Content
 		isErr = res.IsError
+	}
+	if eventIsError != nil {
+		isErr = *eventIsError
 	}
 	b, err := json.Marshal(map[string]any{"id": id, "content": content, "isError": isErr})
 	if err != nil {
