@@ -292,6 +292,19 @@ function ToolSegmentView({ seg, live }: { seg: Extract<AiSegment, { kind: "tool"
   )
 }
 
+function answerMarkdown(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text
+  try {
+    JSON.parse(trimmed)
+    // ponytail: 只识别完整 JSON，不从混合正文提取；保留原文，避免大整数被重新序列化改写。
+    return `\`\`\`json\n${trimmed}\n\`\`\``
+  } catch {
+    // 半截流式 JSON 或普通正文继续按原来的 Markdown 渲染，不是运行错误。
+    return text
+  }
+}
+
 function AnswerSegmentView({ seg, live }: { seg: Extract<AiSegment, { kind: "answer" }>; live: boolean }) {
   const { t } = useTranslation()
   const meta = live
@@ -309,7 +322,7 @@ function AnswerSegmentView({ seg, live }: { seg: Extract<AiSegment, { kind: "ans
         meta={meta}
       />
       <div className="mt-1 min-h-4">
-        <MessageMarkdown>{seg.text || (live ? "" : "…")}</MessageMarkdown>
+        <MessageMarkdown>{answerMarkdown(seg.text) || (live ? "" : "…")}</MessageMarkdown>
       </div>
     </div>
   )
