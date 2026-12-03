@@ -1,0 +1,65 @@
+id: android-build
+title: 构建 Android 应用
+icon: hi:package
+description: "通过 Android CLI 按工程、模块与 variant 构建，额外参数透传给 Gradle"
+params:
+  - id: PROJECT_DIR
+    label: 工程目录
+    type: path
+    required: true
+    description: 已具备可用 JDK、SDK 的 Android 工程根目录
+  - id: MODULE
+    label: 模块
+    type: text
+    required: true
+    default: ':app'
+    description: Gradle 模块路径，例如 :app 或 :feature:app
+  - id: VARIANT
+    label: 构建变体
+    type: text
+    required: true
+    default: debug
+    description: 工程已有的 variant，例如 debug、release 或 demoDebug
+  - id: BUILD_ARGS
+    label: Gradle 参数
+    type: arguments
+    default: '[]'
+    description: 例如 -Pmode=demo 或 --offline；参数顺序与重复 flag 保留
+presets:
+  - name: XDZS Debug
+    values:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ':vr-app'
+      VARIANT: debug
+  - name: XDZS Release
+    values:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ':vr-app'
+      VARIANT: release
+command:
+  run: |
+    declare -p MODULE >/dev/null 2>&1 || MODULE=:app
+    declare -p VARIANT >/dev/null 2>&1 || VARIANT=debug
+    declare -p BUILD_ARGS >/dev/null 2>&1 || BUILD_ARGS='[]'
+    [ -n "$PROJECT_DIR" ] && [ -d "$PROJECT_DIR" ] || { printf '%s\n' 'PROJECT_DIR 必须是存在的工程目录' >&2; exit 1; }
+    [[ "$MODULE" =~ ^:[[:alnum:]_.-]+(:[[:alnum:]_.-]+)*$ ]] || { printf '%s\n' 'MODULE 必须是单个 Gradle 模块路径，例如 :app 或 :feature:app' >&2; exit 1; }
+    [[ "$VARIANT" =~ ^[[:alnum:]_-]+$ ]] || { printf '%s\n' 'VARIANT 必须是单个构建变体名称，例如 debug 或 demoDebug' >&2; exit 1; }
+    cd -- "$PROJECT_DIR" || { printf '%s\n' 'PROJECT_DIR 无法进入，请检查目录权限' >&2; exit 1; }
+    command -v jq >/dev/null || { printf '%s\n' '缺少 jq：请安装 jq 或在应用 bin/ 中提供 jq' >&2; exit 1; }
+    encoded=$(jq -ers '
+      def valid_row:
+        if type != "object" then false
+        elif keys != ["flag", "values"] or (.flag | type) != "string" or (.values | type) != "array" then false
+        else all(.values[]; type == "string") end;
+      if length != 1 then error("BUILD_ARGS 必须只有一个 JSON 文档") else .[0] end
+      | if type != "array" then error("BUILD_ARGS 必须是 JSON 数组")
+        elif any(.[]; valid_row | not) then error("BUILD_ARGS 每行必须只有 flag 字符串和 values 字符串数组")
+        elif any(.[] | .flag, .values[]; contains("\u0000")) then error("BUILD_ARGS 不允许 NUL 字符")
+        else [.[] | .flag, .values[]] | @sh end
+    ' <<< "$BUILD_ARGS") || { printf '%s\n' 'BUILD_ARGS 必须是合法的参数 JSON 数组' >&2; exit 1; }
+    # 只解释 jq @sh 编码后的 argv，用户原文始终作为数据处理。
+    eval "set -- $encoded"
+    command -v android >/dev/null || { printf '%s\n' '缺少 Android CLI：请按 https://developer.android.com/tools/agents/android-cli/download 安装并加入 PATH' >&2; exit 1; }
+    android build --help >/dev/null 2>&1 || { printf '%s\n' 'Android CLI 无法运行 build：请检查 CLI 环境或执行 android update 升级（已验证 1.1.16919734）' >&2; exit 1; }
+    exec android build "gradle://?$MODULE@$VARIANT" -- "$@"
+  timeout: 10m

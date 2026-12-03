@@ -439,8 +439,11 @@ steps:
     action: xdzs-device-init
   - id: build
     name: 编译 Debug
-    action: xdzs-build-app
-    params: { VARIANT: Debug }
+    action: android-build
+    params:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ":vr-app"
+      VARIANT: debug
   - id: install
     name: 安装 APK
     action: adb-install
@@ -448,6 +451,8 @@ steps:
     name: 拉起测试页面
     action: adb-debug-activity
 ```
+
+构建步骤与 GUI 共用 [`android-build`](action.md#android-build) 动作，显式传入工程目录、模块和 variant，超时为 `10m`。用户在自己的全局配置中提供 `XDZS_SPEECH_DIR`；`BUILD_ARGS` 未传时使用空列表。本动作仅构建、不产出 `apk_path`，原 `find-apk`、安装、等待、启动与设备初始化步骤不变（上例省略了 APK 查找细节）。旧 `xdzs-build-app` 退役，仓库外的旧 ID 引用需手动迁移；此示例不表示真实工程构建已验证。
 
 ## 作为调度目标
 

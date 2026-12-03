@@ -8,8 +8,11 @@ steps:
     action: xdzs-device-init
   - id: build
     name: 编译 Debug
-    action: xdzs-build-app
-    params: { VARIANT: Debug }
+    action: android-build
+    params:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ':vr-app'
+      VARIANT: debug
   - id: find-apk
     name: 定位 APK
     run: |

@@ -107,7 +107,7 @@ presets:
 
 变量替换优先级：**`command.env` > 动作参数 > 全局配置 > 内置变量 > 环境变量**（同名时靠前的胜出）。
 
-> 完整字段说明见 [Action 定义指南](docs/action.md)。
+> 完整字段说明见 [Action 定义指南](docs/action.md)。Android 工程构建使用通用 [`android-build`](docs/action.md#android-build) 动作，GUI 与工作流共用；参数、XDZS 预设及前置依赖见该节。
 
 ## 工作流定义（workflows/*.yaml）
 
