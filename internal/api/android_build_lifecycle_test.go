@@ -33,8 +33,9 @@ func TestAndroidBuildCancellationAndTimeoutKeepCapturedOutput(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// 仅通过公开编辑接口缩短测试时限，生产默认值仍为 10m。
-				if _, err := svc.SetActionYaml("android-build", strings.Replace(body, "timeout: 10m", "timeout: 1s", 1)); err != nil {
+				// 给能力探测和 jq 启动留出余量，避免 race 构建尚未输出就被 1s 上限杀掉。
+				const testBuildTimeout = "timeout: 3s"
+				if _, err := svc.SetActionYaml("android-build", strings.Replace(body, "timeout: 10m", testBuildTimeout, 1)); err != nil {
 					t.Fatal(err)
 				}
 			}

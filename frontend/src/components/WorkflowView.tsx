@@ -55,6 +55,8 @@ export function WorkflowView() {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (status !== "running") return;
+    // 点火即校准时钟，避免首个 tick 前展示上次运行残留的时刻。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);

@@ -203,7 +203,7 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 }
 
 // mergedGlobal 合出本次运行生效的 config 层：auth.json（用户级 Agent 配置，
-// Deps.AgentConfig 现读）非空值覆盖 config.yaml 同名键，其余 config.yaml 键原样
+// Deps.AgentConfig 现读）仅已知 Agent 键的非空值覆盖 config.yaml 同名键，其余 config.yaml 键原样
 // 保留。AgentConfig 为 nil（仅测试场景）或返回空 map 时退化为 config.yaml 本身，
 // 行为与迁移前一致。auth 值为空白视作未配置——Settings 里清空一格不至于废掉
 // 整个 config.yaml 回退层。
@@ -222,10 +222,8 @@ func mergedGlobal(global map[string]string, agentCfg func() (map[string]string, 
 	for k, v := range global {
 		merged[k] = v
 	}
-	for k, v := range auth {
-		if strings.TrimSpace(v) != "" {
-			merged[k] = v
-		}
+	for _, k := range agentKeysIn(auth) {
+		merged[k] = auth[k]
 	}
 	return merged, nil
 }
@@ -250,7 +248,7 @@ func resolveGlobalExcludingSecrets(ctx context.Context, global map[string]string
 	return resolved
 }
 
-// agentKeysIn 列出 global 里非空的 Agent 三键——config.yaml 残留检测：
+// agentKeysIn 列出配置里非空的已知 Agent 四键，供 auth 合并与 config.yaml 残留检测共用。
 // auth.json 成为正源后残留值仍生效（auth 覆盖或直接回退），但属过渡态，
 // Build 以一条 BuildWarning 提示收口（对齐 AI_CLI 残留警告模式）。
 func agentKeysIn(global map[string]string) []string {

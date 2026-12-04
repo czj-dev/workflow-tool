@@ -40,9 +40,10 @@ type Service struct {
 	reg      *registry.Registry
 	regMu    sync.RWMutex // registry 指针由 Reload 原子替换
 	baseDir  string
-	cfgPath  string // config.yaml 路径
-	fragPath string // fragments.yaml 路径
-	authPath string // 用户级 auth.json 路径（Agent 三键，apphome.AuthPath()）
+	cfgPath  string     // config.yaml 路径
+	fragPath string     // fragments.yaml 路径
+	authPath string     // 用户级 auth.json 路径（Agent 三键，apphome.AuthPath()）
+	authMu   sync.Mutex // ponytail: 同一 Service 内串行读合并写；多进程写入时再用文件锁
 	global   map[string]string
 	gMu      sync.Mutex // 保护 global 与 varGroups 的读写（变量分组与全局配置共用）
 	// varGroups 是全局配置页的手动变量分组（exe 同级 var-groups.yaml，与 config.yaml

@@ -279,7 +279,7 @@ export interface RunnerContextValue {
   // 跑一次即所有排序同步刷新。
   usage: UsageByBucket;
   // append：tree 点击（目标 === currentId）专用——保留现有输出、新运行续接追加（见 runAction 实现）
-  runAction: (id: string, params?: Record<string, any>, background?: boolean, literalKeys?: string[], append?: boolean) => Promise<void>;
+  runAction: (id: string, params?: Record<string, string | undefined>, background?: boolean, literalKeys?: string[], append?: boolean) => Promise<void>;
   // 上次运行时实际使用的 params（按 id 索引，action / workflow / ai 共用）。空对象表示无参运行过。
   // 存在即代表"跑过至少一次"，OutputToolbar / WorkflowView 据此显示再跑入口。
   lastRunParams: Record<string, Record<string, string>>;
@@ -328,7 +328,7 @@ export interface RunnerContextValue {
     description: string,
     valuesOverride?: Record<string, string>,
   ) => Promise<void>;
-  runWorkflow: (id: string, params?: Record<string, any>, background?: boolean) => Promise<void>;
+  runWorkflow: (id: string, params?: Record<string, string>, background?: boolean) => Promise<void>;
   cancelWorkflow: () => void;
   selectWorkflow: (id: string) => void;
   getWorkflowYaml: (id: string) => Promise<string>;
@@ -524,7 +524,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
       );
     }, 120);
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ——— logcat 事件落地 ———
@@ -797,7 +796,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     GetGlobalConfig()
       .then((g) => setGlobalConfig((g ?? {}) as Record<string, string>))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 挂载时拉取指令片段
@@ -812,7 +810,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     GetVarReferenceCounts()
       .then((m) => setVarRefCounts(m ?? {}))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 挂载时拉取 workflow 列表
@@ -1029,7 +1026,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId]);
 
-  const runAction = async (id: string, params: Record<string, any> = {}, background = false, literalKeys: string[] = [], append = false) => {
+  const runAction = async (id: string, params: Record<string, string | undefined> = {}, background = false, literalKeys: string[] = [], append = false) => {
     const action = actions.find((a) => a.id === id);
     const resolved = resolveActionParams(action?.params, globalConfig, params);
     const ignored = action?.stream === "logcat" && hasValidLogcatFilter(resolved.FILTER) ? ["TAG"] : [];
@@ -1046,7 +1043,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
         .filter((p) => params[p.id] === undefined && p.default)
         .map((p) => [p.id, p.default])),
       ...params,
-    }, globalConfig);
+    } as Record<string, string>, globalConfig);
     const mappedKeys = literalKeys.filter((key) => typeof effectiveParams[key] === "string");
     lastLiteralKeysRef.current = { ...lastLiteralKeysRef.current, [id]: mappedKeys };
     setLastRunParams((prev) => ({ ...prev, [id]: { ...effectiveParams } }));
@@ -1587,7 +1584,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
 
   // runWorkflow：先同步订阅事件再启动执行，确保不漏首帧。
   // background=true（grid 卡片 run 按钮）则不切视图/不订阅，仅登记徽标由 done 清理。
-  const runWorkflow = async (id: string, params: Record<string, any> = {}, background = false) => {
+  const runWorkflow = async (id: string, params: Record<string, string> = {}, background = false) => {
     const specs = workflows.find((w) => w.id === id)?.params ?? [];
     const defaults = Object.fromEntries(specs.filter((p) => p.default).map((p) => [p.id, p.default]));
     const effectiveParams = normalizeArrayParams(specs, { ...defaults, ...params }, globalConfig);

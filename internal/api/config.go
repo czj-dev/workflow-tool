@@ -53,8 +53,8 @@ func (s *Service) SetVariableGroups(groups []registry.VariableGroup) ([]registry
 	return normalized, nil
 }
 
-// AgentConfig 是 Settings → Agent 分区编辑的领域模型：四个已知字段 + auth.json 里
-// 其余未知键的透传（键名词汇表将来扩展不留死角）。前端表单只关心已知字段。
+// AgentConfig 是 Settings → Agent 分区编辑的领域模型：只返回四个已知字段。
+// Extra 仅兼容保存时传入的未知键，磁盘上的未知键不返回前端。
 type AgentConfig struct {
 	BaseURL       string            `json:"baseUrl"`         // OpenAI 兼容端点，需含 /v1
 	AuthKey       string            `json:"authKey"`         // 网关密钥；0600 落盘，不进 config.yaml
@@ -78,6 +78,8 @@ func (s *Service) GetAgentConfig() (AgentConfig, error) {
 // 文件里已有、前端未回传的未知键原样保留；auth.json 损坏时拒绝覆盖（先修文件
 // 或删掉再配，比静默清空更安全）。
 func (s *Service) SetAgentConfig(cfg AgentConfig) error {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	kv, err := registry.LoadAuth(s.authPath)
 	if err != nil {
 		return fmt.Errorf("读取 auth.json 失败，拒绝覆盖: %w", err)
@@ -107,24 +109,14 @@ func isKnownAgentConfigKey(key string) bool {
 	}
 }
 
-// agentConfigFromKV 把 auth.json 的键值表拆成已知字段 + 未知键。
+// agentConfigFromKV 只返回已知字段，未知键仅在磁盘上保留。
 func agentConfigFromKV(kv map[string]string) AgentConfig {
-	cfg := AgentConfig{
+	return AgentConfig{
 		BaseURL:       kv["AI_BASE_URL"],
 		AuthKey:       kv["AI_AUTH_KEY"],
 		Model:         kv["AI_MODEL"],
 		SubagentModel: kv[registry.SubagentModelKey],
 	}
-	for k, v := range kv {
-		if isKnownAgentConfigKey(k) {
-			continue
-		}
-		if cfg.Extra == nil {
-			cfg.Extra = map[string]string{}
-		}
-		cfg.Extra[k] = v
-	}
-	return cfg
 }
 
 // GetFragments 返回当前指令片段列表（副本）。

@@ -54,12 +54,14 @@ command:
       if length != 1 then error("BUILD_ARGS 必须只有一个 JSON 文档") else .[0] end
       | if type != "array" then error("BUILD_ARGS 必须是 JSON 数组")
         elif any(.[]; valid_row | not) then error("BUILD_ARGS 每行必须只有 flag 字符串和 values 字符串数组")
-        elif any(.[] | .flag, .values[]; contains("\u0000")) then error("BUILD_ARGS 不允许 NUL 字符")
+        elif any(.[] | .flag, .values[]; explode | any(. == 0)) then error("BUILD_ARGS 不允许 NUL 字符")
         else [.[] | .flag, .values[]] | @sh end
     ' <<< "$BUILD_ARGS") || { printf '%s\n' 'BUILD_ARGS 必须是合法的参数 JSON 数组' >&2; exit 1; }
     # 只解释 jq @sh 编码后的 argv，用户原文始终作为数据处理。
     eval "set -- $encoded"
     command -v android >/dev/null || { printf '%s\n' '缺少 Android CLI：请按 https://developer.android.com/tools/agents/android-cli/download 安装并加入 PATH' >&2; exit 1; }
     android build --help >/dev/null 2>&1 || { printf '%s\n' 'Android CLI 无法运行 build：请检查 CLI 环境或执行 android update 升级（已验证 1.1.16919734）' >&2; exit 1; }
+    # Git Bash 调用原生 CLI 时，不把 Gradle 参数误转成 Windows 路径。
+    export MSYS2_ARG_CONV_EXCL='*'
     exec android build "gradle://?$MODULE@$VARIANT" -- "$@"
   timeout: 10m

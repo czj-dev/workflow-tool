@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,51 @@ func TestAndroidBuildPreservesArgumentOrderAndLiteralCharacters(t *testing.T) {
 	want := []string{"build", "gradle://?:feature:app@demoDebug", "--", "-Pmessage", "中 文 \"quote\" 'single' $HOME $(printf hacked); `pwd`\n下一行", "", "-Plooks-like-flag", "--include-build", "other project", "-Pmessage", "again"}
 	if got.Status != "succeeded" || len(calls) != 2 || calls[1].Cwd != projectDir || !slices.Equal(calls[1].Args, want) {
 		t.Fatalf("参数必须按顺序原样进入 argv：run=%+v calls=%+v want=%q", got, calls, want)
+	}
+}
+
+func TestAndroidBuildPreservesNativeCLIArguments(t *testing.T) {
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, dir := newAndroidBuildSvc(t)
+	// 原生替身在 Windows 上是 exe，不经过 shell 替身掩盖 MSYS 参数转换。
+	nativeName := "android-native"
+	if runtime.GOOS == "windows" {
+		nativeName += ".exe"
+	}
+	cmd := exec.Command(goPath, "build", "-o", filepath.Join(dir, "bin", nativeName), "./testdata/androidstub")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("构建原生 CLI 替身：%v\n%s", err, output)
+	}
+	nativePath := filepath.Join(dir, "bin", "android")
+	if err := os.Remove(nativePath); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		nativePath += ".exe"
+	}
+	if err := os.Rename(filepath.Join(dir, "bin", nativeName), nativePath); err != nil {
+		t.Fatal(err)
+	}
+	args := `[{"flag":"-Pprefix=/opt/demo","values":["/tmp/other project","/foo:/bar"]}]`
+	if err := svc.RunAction("android-build", map[string]any{"PROJECT_DIR": dir, "BUILD_ARGS": args}); err != nil {
+		t.Fatal(err)
+	}
+	got := waitAndroidBuildFinished(t, svc, dir, 1)[0]
+	calls := readAndroidBuildCalls(t, dir)
+	want := []string{"build", "gradle://?:app@debug", "--", "-Pprefix=/opt/demo", "/tmp/other project", "/foo:/bar"}
+	if got.Status != "succeeded" || len(calls) != 2 || calls[1].ArgConv != "*" || !slices.Equal(calls[1].Args, want) {
+		t.Fatalf("原生 CLI 参数转换必须关闭且 argv 原样保留：run=%+v calls=%+v", got, calls)
+	}
+}
+
+func TestAndroidBuildFixturePreservesHostToolPath(t *testing.T) {
+	originalPath := os.Getenv("PATH")
+	newAndroidBuildSvc(t)
+	if os.Getenv("PATH") != originalPath {
+		t.Fatal("夹具只应隔离构建子进程 PATH，不能让宿主丢失 taskkill 等系统工具")
 	}
 }
 
@@ -226,7 +272,7 @@ func readAndroidBuildCalls(t *testing.T, dir string) []androidBuildCall {
 		} else if err != nil {
 			t.Fatalf("读取假 CLI 的调用记录：%v", err)
 		}
-		calls = append(calls, androidBuildCall{Cwd: filepath.Clean(call.Cwd), Args: call.Args})
+		calls = append(calls, androidBuildCall{Cwd: filepath.Clean(call.Cwd), Args: call.Args, ArgConv: call.ArgConv})
 	}
 }
 
@@ -248,6 +294,8 @@ func newAndroidBuildSvc(t *testing.T) (*Service, string) {
 	if err := os.Mkdir(actionsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// 仅隔离构建子进程，Go 测试进程仍可访问 taskkill 等宿主工具。
+	body = append(body, []byte("  env:\n    PATH: "+strconv.Quote(filepath.Join(dir, "bin"))+"\n")...)
 	if err := os.WriteFile(filepath.Join(actionsDir, "android-build.yaml"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +376,6 @@ func installFakeAndroid(t *testing.T, dir string) {
 	if err := os.WriteFile(filepath.Join(binDir, "android"), []byte(fakeAndroidBuildScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir)
 	t.Setenv("FAKE_ANDROID_LOG", filepath.Join(dir, "android-calls.ndjson"))
 	t.Setenv("FAKE_ANDROID_HELP_EXIT", "0")
 	t.Setenv("FAKE_ANDROID_STDOUT", "build-ok")
@@ -338,8 +385,9 @@ func installFakeAndroid(t *testing.T, dir string) {
 }
 
 type androidBuildCall struct {
-	Cwd  string   `json:"cwd"`
-	Args []string `json:"args"`
+	Cwd     string   `json:"cwd"`
+	Args    []string `json:"args"`
+	ArgConv string   `json:"argConv"`
 }
 
 func assertAndroidBuildDefaultCalls(t *testing.T, dir, projectDir string) {

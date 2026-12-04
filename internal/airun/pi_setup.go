@@ -88,16 +88,19 @@ func setupPI(baseDir string, global map[string]string, subagentID string) (piBin
 		return "", "", "", "", nil, err
 	}
 	failed := true
-	defer func() {
-		if failed && cleanup != nil {
+	defer func(cleanup func()) {
+		if failed {
 			cleanup()
 		}
-	}()
+	}(cleanup)
 	if err := copyPIAssets(filepath.Join(baseDir, piAgentDirName), agentDir); err != nil {
 		return "", "", "", "", nil, fmt.Errorf("复制 pi agent 资源失败: %w", err)
 	}
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return "", "", "", "", nil, fmt.Errorf("创建 pi 会话目录失败: %w", err)
+	}
+	if err := os.Chmod(sessionDir, 0o700); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("设置 pi 会话目录权限失败: %w", err)
 	}
 	if err := writePIModels(agentDir, baseURL, model, subagentID); err != nil {
 		return "", "", "", "", nil, fmt.Errorf("写 pi models.json 失败: %w", err)

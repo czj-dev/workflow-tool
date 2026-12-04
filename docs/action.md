@@ -409,7 +409,7 @@ params:
 
 ### android-build
 
-**更新日期：2026-12-03**
+**更新日期：2026-12-04**
 
 通用 Android 工程构建动作，GUI 直跑与 workflow 的 `action: android-build` 共用同一入口。复用现有 `command.run`、参数表单及 `arguments` 类型，不新增 YAML schema、API 或独立包装脚本；`command.timeout` 为 `10m`。
 
@@ -441,7 +441,7 @@ BUILD_ARGS: '[{"flag":"-Pmode=demo","values":[]},{"flag":"--offline","values":[]
 android build 'gradle://?:app@debug' -- -Pmode=demo --offline
 ```
 
-参数从环境变量作为数据读取，校验后构造安全 argv；不把用户输入原文拼入 shell 程序或交给 `eval`。路径与参数中的空格、引号、美元符号及 shell 元字符不会被 shell 二次展开或执行；运行入口原有的 `${VAR}` 模板展开规则仍然生效，API/CLI 调用需要保留模板原文时可沿用 `$literal` 包装。`BUILD_ARGS` 只接受一份 JSON 数组，行中仅允许 `flag` 和 `values`，不允许 NUL。必填值、工程目录、模块/variant 引用与参数形状无效时，在构建前明确失败；构建非零退出、流式 stdout/stderr、取消与超时沿用现有动作语义。
+参数从环境变量作为数据读取，校验后构造安全 argv；不把用户输入原文拼入 shell 程序或交给 `eval`。路径与参数中的空格、引号、美元符号及 shell 元字符不会被 shell 二次展开或执行；运行入口原有的 `${VAR}` 模板展开规则仍然生效，API/CLI 调用需要保留模板原文时可沿用 `$literal` 包装。`BUILD_ARGS` 只接受一份 JSON 数组，行中仅允许 `flag` 和 `values`，不允许 NUL（按 Unicode 码点校验，兼容 jq 1.6）。Windows Git Bash 调用原生 CLI 时设置 `MSYS2_ARG_CONV_EXCL='*'`，避免 `-Pprefix=/opt/demo` 等参数被自动改写为 Windows 路径。必填值、工程目录、模块/variant 引用与参数形状无效时，在构建前明确失败；构建非零退出、流式 stdout/stderr、取消与超时沿用现有动作语义。
 
 #### GUI 项目预设
 

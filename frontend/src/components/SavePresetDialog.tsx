@@ -38,10 +38,10 @@ export function SavePresetDialog({
     setError("");
   };
 
-  // 打开时重置，避免跨动作残留状态泄漏
+  // 打开时重置，避免跨动作残留状态泄漏（open 由外部调用方控制）。
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (open) reset();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const handleClose = () => {

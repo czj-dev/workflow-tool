@@ -92,12 +92,16 @@ describe("SettingsView Agent 分区", () => {
   });
 
   it("Agent 绑定同步抛错时进入可重试的加载失败状态", async () => {
+    const user = userEvent.setup();
     mockGetAgentConfig.mockImplementationOnce(() => {
       throw new Error("binding unavailable");
     });
     renderView();
     expect(await screen.findByRole("alert")).toHaveTextContent("读取 Agent 配置失败");
-    expect(screen.getByRole("button", { name: "重试读取" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "子代理模型" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "重试读取" }));
+    expect(await screen.findByDisplayValue("GLM-Sub")).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("保存挂起时离开并返回设置页，等保存完成后才能用最新配置编辑", async () => {

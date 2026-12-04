@@ -21,18 +21,8 @@ export function useAgentSettings() {
   const load = useCallback(() => {
     if (loadPending.current) return;
     loadPending.current = true;
-    let getAgentConfig: typeof AgentService.GetAgentConfig | undefined;
-    try {
-      getAgentConfig = AgentService.GetAgentConfig;
-    } catch {
-      loadPending.current = false;
-      return;
-    }
-    if (!getAgentConfig) {
-      loadPending.current = false;
-      return;
-    }
-    void getAgentConfig()
+    // 绑定可能在返回 Promise 前抛错，统一走异步失败路径。
+    void new Promise<AgentConfig>((resolve) => resolve(AgentService.GetAgentConfig()))
       .then((next) => setEditor((current) => ({ ...current, config: next })))
       .catch(() => setHasLoadError(true))
       .finally(() => { loadPending.current = false; });

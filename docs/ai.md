@@ -232,8 +232,8 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
 | `SUBAGENT_MODEL` | 可选，`workflow-tool` provider 下的裸模型 ID，或 `provider/ID`。网关 ID 自带斜杠时写 `workflow-tool/<完整 ID>`。 |
 
 - **存放**在 `~/.workflow-tool/auth.json`，JSON 对象的键名沿用上表。以 0600 权限原子写入（临时文件 + rename），根目录可用环境变量 `WORKFLOW_TOOL_USER_HOME` 覆盖。文件缺失视为配置全空，内容损坏则构造早失败
-- **编辑**时在设置页「Agent」分类填写（密钥为密码框），保存即落盘。也可以直接编辑文件，每次运行都会重新读取
-- **合并与回退**时，`auth.json` 的非空键覆盖 `config.yaml` 同名键。`config.yaml` 里的非空 Agent 配置会在每次运行时触发迁移提示（BuildWarning）。`SUBAGENT_MODEL` 在用户级留空时回退到 `config.yaml`，两处均为空时默认使用父会话模型。合并后缺少任一必填键则构造早失败（见「运行机制」#2）
+- **编辑**时在设置页「Agent」分类填写（密钥为密码框），保存即落盘；同一应用实例内的并发保存会串行读合并写，保留文件里的未知键，但未知键不返回前端，也不参与 AI 模板展开或运行环境注入。也可以直接编辑文件，每次运行都会重新读取
+- **合并与回退**时，仅 `auth.json` 上表四个已知键的非空值覆盖 `config.yaml` 同名键。`config.yaml` 里的非空 Agent 配置会在每次运行时触发迁移提示（BuildWarning）。`SUBAGENT_MODEL` 在用户级留空时回退到 `config.yaml`，两处均为空时默认使用父会话模型。合并后缺少任一必填键则构造早失败（见「运行机制」#2）
 - **`AI_PI_BIN`** 仍在 `config.yaml` 中配置
 
 ## 运行机制
@@ -249,7 +249,7 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
    ```
 
 4. **不经 shell**：系统提示是独立 argv，提示词写入子进程 stdin——多行、引号、`$` 零转义风险。
-5. **hermetic**：应用目录下的 `pi-agent/` 是扩展、代理定义和外部 provider 配置的资源源目录，pi 通过每次运行独立创建的 `pi-agent/.run-*` 快照读取配置（用户自己的 `~/.pi` 不生效）。构造层把资源复制到运行快照，并在其中原子写入本次运行的 `models.json`，为 `workflow-tool` provider 注册 `AI_MODEL` 和可选的同 provider 子代理模型 ID，重复时只注册一次，同时保留资源源目录里的其他 provider 和根字段。运行结束后删除快照。外部 provider 的模型和凭据由 pi 自行解析。`apiKey` 只写 `${AI_AUTH_KEY}` 插值字面量，请求时 pi 从子进程环境变量解析。会话存 `pi-sessions/`（`--session-dir`）。子进程环境变量按继承的应用进程环境 < `config.yaml` 全部键（含从 `auth.json` 并入的配置）+ 已声明参数 < 任务 `env` 的顺序覆盖（作为工作流步骤时再叠 workflow `env` < step `env`）。pi 专用变量最后注入，其中 `SUBAGENT_MODEL` 使用构造层解析后的模型引用。保留运行参数不进入环境变量。`AI_AUTH_KEY` 只出现在子进程环境里，不进提示词模板的查找源（防泄漏）。
+5. **hermetic**：应用目录下的 `pi-agent/` 是扩展、代理定义和外部 provider 配置的资源源目录，pi 通过每次运行独立创建的 `pi-agent/.run-*` 快照读取配置（用户自己的 `~/.pi` 不生效）。构造层把资源复制到运行快照，并在其中原子写入本次运行的 `models.json`，为 `workflow-tool` provider 注册 `AI_MODEL` 和可选的同 provider 子代理模型 ID，重复时只注册一次，同时保留资源源目录里的其他 provider 和根字段。运行结束后删除快照。外部 provider 的模型和凭据由 pi 自行解析。`apiKey` 只写 `${AI_AUTH_KEY}` 插值字面量，请求时 pi 从子进程环境变量解析。会话存 `pi-sessions/`（`--session-dir`），Unix 上每次构造都会将该目录权限设为 0700（包括已有目录）。子进程环境变量按继承的应用进程环境 < `config.yaml` 全部键（含从 `auth.json` 并入的配置）+ 已声明参数 < 任务 `env` 的顺序覆盖（作为工作流步骤时再叠 workflow `env` < step `env`）。pi 专用变量最后注入，其中 `SUBAGENT_MODEL` 使用构造层解析后的模型引用。保留运行参数不进入环境变量。`AI_AUTH_KEY` 只出现在子进程环境里，不进提示词模板的查找源（防泄漏）。
 6. **超时**：任务自己的 `timeout`。超时终止进程，运行失败：「AI 运行超时（上限 …），进程已终止；可用 resume 续接该会话重跑」。
 7. **退出码与失败判定**：pi 的模型层失败不产生非零退出码——exit 0 但流内 `stopReason` 为 error / aborted（或 agent 中止）判失败，ExitCode 记 -1、原因文案推到 stderr；进程自身错误（启动失败 / 超时 / 取消）优先于流内判定；构造阶段失败为 -1。pi 自带的最多 3 次内部重试不影响该判定。
 

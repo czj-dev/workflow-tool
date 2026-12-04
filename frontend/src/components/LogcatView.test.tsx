@@ -1,14 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, act, within } from "@testing-library/react";
+import { renderHook, screen, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const { mockListActions, mockRunAction, mockUpdateLogcatFilter, mockOn } = vi.hoisted(() => {
   return {
     mockListActions: vi.fn(),
     mockRunAction: vi.fn(() => Promise.resolve()),
-    mockUpdateLogcatFilter: vi.fn(
-      (_id: string, _rule: unknown, _reset: boolean) => Promise.resolve(),
-    ),
+    mockUpdateLogcatFilter: vi.fn(() => Promise.resolve()),
     // 事件注入走 Provider 的 _emitForTest，这里只需返回一个 unsubscribe。
     mockOn: vi.fn(() => () => {}),
   };
@@ -42,13 +40,6 @@ import { useActionRunner } from "../hooks/useActionRunner";
 import { LogcatView } from "./LogcatView";
 import type { LogcatEntry } from "../types/events";
 
-// harness：组件测试里没有 result.current，用它把 context 暴露给测试
-let runner: ReturnType<typeof useActionRunner> | null = null;
-function Harness() {
-  runner = useActionRunner();
-  return <LogcatView />;
-}
-
 const entry = (over: Partial<LogcatEntry> = {}): LogcatEntry => ({
   date: "09-03",
   time: "17:08:42.780",
@@ -74,18 +65,21 @@ async function startWithEntries(
     ],
     errors: [],
   });
-  render(
-    <ThemeProvider>
-      <ActionRunnerProvider>
-        <SidebarProvider>
-          <Harness />
-        </SidebarProvider>
-      </ActionRunnerProvider>
-    </ThemeProvider>,
-  );
+  const { result } = renderHook(() => useActionRunner(), {
+    wrapper: ({ children }) => (
+      <ThemeProvider>
+        <ActionRunnerProvider>
+          <SidebarProvider>
+            {children}
+            <LogcatView />
+          </SidebarProvider>
+        </ActionRunnerProvider>
+      </ThemeProvider>
+    ),
+  });
   await act(() => Promise.resolve());
   await act(async () => {
-    await runner!.runAction("a1", {});
+    await result.current.runAction("a1", {});
   });
   act(() => {
     _emitForTest("action:a1:output", {
@@ -105,7 +99,6 @@ async function startWithEntries(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  runner = null;
 });
 
 describe("LogcatView 控制甲板", () => {
