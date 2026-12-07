@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { Mock } from "vitest";
 
 const { mockRunner, listeners, mockOn } = vi.hoisted(() => {
@@ -129,6 +130,29 @@ describe("RunDetailView", () => {
     const inputs = screen.getByRole("table", { name: "输入" });
     expect(within(inputs).getByText("crash")).toBeInTheDocument();
     expect(within(inputs).queryByText("text")).not.toBeInTheDocument();
+  });
+
+  it("执行器 AI 报告回放时最终裸 JSON 显示代码块，复制不包含过程叙述", async () => {
+    const user = userEvent.setup();
+    mockRunner.getRun.mockResolvedValue(detail({ processMode: "executor" }));
+    mockRunner.getRunEvents.mockResolvedValue([
+      out(100, 1, "ai", "候选集查询已完成"),
+      out(200, 2, "ai-tool", '{"id":"t1","name":"Bash","input":{"command":"query"}}'),
+      out(300, 3, "ai-tool", '{"id":"t1","content":"ok"}'),
+      out(400, 4, "ai", '{\n  "target_date": "2026-12-02",'),
+      out(500, 5, "ai", '\n  "total": 7,\n  "groups": {"已分析": [], "已修复": []}\n}'),
+      done(600, 6),
+    ]);
+    renderView();
+
+    await user.click(await screen.findByRole("button", { name: "Copy code" }));
+    expect(screen.getByText("候选集查询已完成")).toBeInTheDocument();
+    expect(within(screen.getByRole("figure")).getByText("json")).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe(`{
+  "target_date": "2026-12-02",
+  "total": 7,
+  "groups": {"已分析": [], "已修复": []}
+}`);
   });
 
   it("the injected rules are folded away until asked for", async () => {

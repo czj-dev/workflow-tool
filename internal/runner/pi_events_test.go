@@ -215,14 +215,16 @@ func TestPiEventParserToolEvents(t *testing.T) {
 	feedWithEmit := func(l string) { p.feed(l, emit) }
 	feedWithEmit(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"id":"call_1","name":"Read","arguments":{"file_path":"package.json"}}}}`)
 	feedWithEmit(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"id":"call_2","name":"Bash","arguments":{}}}}`)
-	feedWithEmit(`{"type":"tool_execution_end","toolCallId":"call_1","result":{"content":"1\tname: frontend","isError":false}}`)
+	const subagentContent = `[{"type":"text","text":"子代理失败"},{"type":"text","text":"部分结果"}]`
+	feedWithEmit(`{"type":"tool_execution_end","toolCallId":"call_1","isError":true,"result":{"content":` + subagentContent + `}}`)
 	feedWithEmit(`{"type":"tool_execution_end","toolCallId":"call_2","result":{"content":"boom","isError":true}}`)
+	feedWithEmit(`{"type":"tool_execution_end","toolCallId":"call_3","isError":false,"result":{"content":"ok","isError":true}}`)
 	// 无 id 的调用与结果跳过（防配对悬挂）
 	feedWithEmit(`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"name":"NoID"}}}`)
 	feedWithEmit(`{"type":"tool_execution_end","result":{"content":"x"}}`)
 
-	if len(tools) != 4 {
-		t.Fatalf("应 emit 4 条 ai-tool，got %d: %v", len(tools), tools)
+	if len(tools) != 5 {
+		t.Fatalf("应 emit 5 条 ai-tool，got %d: %v", len(tools), tools)
 	}
 	var call struct {
 		ID    string            `json:"id"`
@@ -246,26 +248,27 @@ func TestPiEventParserToolEvents(t *testing.T) {
 	if call2.ID != "call_2" || call2.Name != "Bash" || len(call2.Input) != 0 {
 		t.Errorf("空 arguments 应透传 {}，got %+v", call2)
 	}
-	var res struct {
-		ID      string          `json:"id"`
-		Content json.RawMessage `json:"content"`
-		IsError bool            `json:"isError"`
-	}
-	if err := json.Unmarshal([]byte(tools[2]), &res); err != nil {
-		t.Fatalf("tool_result payload 不是合法 JSON: %v", err)
-	}
-	var content string
-	if err := json.Unmarshal(res.Content, &content); err != nil || !strings.Contains(content, "frontend") {
-		t.Errorf("content 应为字符串透传，got %s (err=%v)", res.Content, err)
-	}
-	if res.ID != "call_1" || res.IsError {
-		t.Errorf("tool_result 字段: %+v", res)
-	}
-	if err := json.Unmarshal([]byte(tools[3]), &res); err != nil {
-		t.Fatalf("tool_result payload 不是合法 JSON: %v", err)
-	}
-	if res.ID != "call_2" || !res.IsError {
-		t.Errorf("isError 应透传，got %+v", res)
+	for i, want := range []struct {
+		id      string
+		content string
+		isError bool
+	}{
+		{"call_1", subagentContent, true},
+		{"call_2", `"boom"`, true},
+		{"call_3", `"ok"`, false}, // 顶层 false 覆盖嵌套 true。
+	} {
+		var got struct {
+			ID      string          `json:"id"`
+			Content json.RawMessage `json:"content"`
+			IsError *bool           `json:"isError"`
+		}
+		payload := tools[2+i]
+		if err := json.Unmarshal([]byte(payload), &got); err != nil {
+			t.Fatalf("%s 的 tool_result payload 不是合法 JSON: %v", want.id, err)
+		}
+		if got.ID != want.id || string(got.Content) != want.content || got.IsError == nil || *got.IsError != want.isError {
+			t.Errorf("%s 的 tool_result = %s，期望 content=%q、isError=%t", want.id, payload, want.content, want.isError)
+		}
 	}
 }
 

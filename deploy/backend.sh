@@ -57,4 +57,6 @@ else
   echo "→ [warn] 未找到 jq，产物 bin/ 为空（请预置 jq/jq.exe 到 bin/，shell 运行时注入 PATH）"
 fi
 
+bash "$SCRIPT_DIR/pi-subagent.sh" "$ROOT"
+
 echo "✓ 后端完成 → $ROOT/$OUT"

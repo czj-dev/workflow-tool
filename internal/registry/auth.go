@@ -3,6 +3,7 @@ package registry
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -24,6 +25,9 @@ func LoadAuth(path string) (map[string]string, error) {
 	}
 	if err := json.Unmarshal(data, &kv); err != nil {
 		return nil, err
+	}
+	if kv == nil {
+		return nil, fmt.Errorf("auth.json 必须是键值对象，不能为 null")
 	}
 	return kv, nil
 }

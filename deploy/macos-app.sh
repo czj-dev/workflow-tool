@@ -41,6 +41,7 @@ cp -R "$ROOT/workflows" "$MACOS/workflows"
 cp -R "$ROOT/ai"        "$MACOS/ai"
 cp "$ROOT/config.yaml"    "$MACOS/config.yaml"
 cp "$ROOT/fragments.yaml" "$MACOS/fragments.yaml"
+bash "$SCRIPT_DIR/pi-subagent.sh" "$MACOS"
 # bin/ 工具二进制（jq 等）：shell 运行环境经 <exe目录>/bin 注入 PATH，有才拷
 if [ -d "$ROOT/bin" ]; then
   echo "→ 已携带 bin/（工具二进制注入 shell PATH）"

@@ -46,6 +46,9 @@ bash deploy/backend.sh      # 仅后端（bindings + go build；需 frontend/dis
 | `frontend/bindings/` | wails3 生成的前端绑定（gitignored） |
 | `workflow-tool(.exe)` | 最终单二进制（项目根） |
 | `WorkflowTool.app/` | macOS 应用包（项目根，`macos-app.sh` 产出，不入库） |
+| `pi-agent/extensions/subagent/` | 取自 pi 1.6.0 的扩展和 MIT 许可证。普通产物与 `.app` 中均与可执行文件同级 |
+
+打包脚本交付扩展文件。pi 按 `AI_PI_BIN` → 应用同级 `pi/`（`pi` 或 `pi.exe`）→ `PATH` 的顺序查找。发布前用实际解析到的 pi 可执行文件运行回环冒烟测试。代理定义由用户放入 `pi-agent/agents/`，它与扩展和外部 provider 配置作为每次运行的资源源目录。每次 AI 运行会在 `pi-agent/.run-*` 创建独立快照并生成自己的 `models.json`，运行结束后清理快照。配置与派发规则见 [AI 任务定义指南](../docs/ai.md#子代理)。
 
 ## 平台
 

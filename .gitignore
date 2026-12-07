@@ -58,7 +58,7 @@ logs/
 schedules.state.json
 
 # pi 运行时目录（hermetic agent/会话，运行时生成，exe 同级，不入仓库）
-pi-agent/
+/pi-agent/
 pi-sessions/
 
 # 随包分发的 pi 二进制探测位（<BaseDir>/pi/pi，本地自备；AI_PI_BIN 显式指定时不适用）。

@@ -53,16 +53,17 @@ func (s *Service) SetVariableGroups(groups []registry.VariableGroup) ([]registry
 	return normalized, nil
 }
 
-// AgentConfig 是 Settings → Agent 分区编辑的领域模型：三个已知字段 + auth.json 里
-// 其余未知键的透传（键名词汇表将来扩展不留死角）。前端表单只关心已知字段。
+// AgentConfig 是 Settings → Agent 分区编辑的领域模型：只返回四个已知字段。
+// Extra 仅兼容保存时传入的未知键，磁盘上的未知键不返回前端。
 type AgentConfig struct {
-	BaseURL string            `json:"baseUrl"`         // OpenAI 兼容端点，需含 /v1
-	AuthKey string            `json:"authKey"`         // 网关密钥；0600 落盘，不进 config.yaml
-	Model   string            `json:"model"`           // 模型 id（如 GLM-5.3-Flash）
-	Extra   map[string]string `json:"extra,omitempty"` // auth.json 里的未知键，保存时原样写回
+	BaseURL       string            `json:"baseUrl"`         // OpenAI 兼容端点，需含 /v1
+	AuthKey       string            `json:"authKey"`         // 网关密钥；0600 落盘，不进 config.yaml
+	Model         string            `json:"model"`           // 模型 id（如 GLM-5.3-Flash）
+	SubagentModel string            `json:"subagentModel"`   // 可选的子代理默认模型
+	Extra         map[string]string `json:"extra,omitempty"` // auth.json 里的未知键，保存时原样写回
 }
 
-// GetAgentConfig 返回 Agent 三键当前值（Settings → Agent 表单初值）。auth.json 不
+// GetAgentConfig 返回 Agent 配置当前值（Settings → Agent 表单初值）。auth.json 不
 // 存在时返回零值表单 + nil；损坏时返回 error——静默给空表单会让用户重存时覆盖掉
 // 还可能救回的文件。
 func (s *Service) GetAgentConfig() (AgentConfig, error) {
@@ -73,40 +74,49 @@ func (s *Service) GetAgentConfig() (AgentConfig, error) {
 	return agentConfigFromKV(kv), nil
 }
 
-// SetAgentConfig 把 Agent 三键写回用户级 auth.json（registry.SaveAuth：0600 原子写）。
+// SetAgentConfig 把 Agent 配置写回用户级 auth.json（registry.SaveAuth：0600 原子写）。
 // 文件里已有、前端未回传的未知键原样保留；auth.json 损坏时拒绝覆盖（先修文件
 // 或删掉再配，比静默清空更安全）。
 func (s *Service) SetAgentConfig(cfg AgentConfig) error {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	kv, err := registry.LoadAuth(s.authPath)
 	if err != nil {
 		return fmt.Errorf("读取 auth.json 失败，拒绝覆盖: %w", err)
 	}
+	subagentModel, err := registry.NormalizeSubagentModel(cfg.SubagentModel)
+	if err != nil {
+		return err
+	}
+	for key, value := range cfg.Extra {
+		if !isKnownAgentConfigKey(key) {
+			kv[key] = value
+		}
+	}
 	kv["AI_BASE_URL"] = cfg.BaseURL
 	kv["AI_AUTH_KEY"] = cfg.AuthKey
 	kv["AI_MODEL"] = cfg.Model
-	for k, v := range cfg.Extra {
-		kv[k] = v
-	}
+	kv[registry.SubagentModelKey] = subagentModel
 	return registry.SaveAuth(s.authPath, kv)
 }
 
-// agentConfigFromKV 把 auth.json 的键值表拆成已知字段 + 未知键。
+func isKnownAgentConfigKey(key string) bool {
+	switch key {
+	case "AI_BASE_URL", "AI_AUTH_KEY", "AI_MODEL", registry.SubagentModelKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// agentConfigFromKV 只返回已知字段，未知键仅在磁盘上保留。
 func agentConfigFromKV(kv map[string]string) AgentConfig {
-	cfg := AgentConfig{
-		BaseURL: kv["AI_BASE_URL"],
-		AuthKey: kv["AI_AUTH_KEY"],
-		Model:   kv["AI_MODEL"],
+	return AgentConfig{
+		BaseURL:       kv["AI_BASE_URL"],
+		AuthKey:       kv["AI_AUTH_KEY"],
+		Model:         kv["AI_MODEL"],
+		SubagentModel: kv[registry.SubagentModelKey],
 	}
-	for k, v := range kv {
-		if k == "AI_BASE_URL" || k == "AI_AUTH_KEY" || k == "AI_MODEL" {
-			continue
-		}
-		if cfg.Extra == nil {
-			cfg.Extra = map[string]string{}
-		}
-		cfg.Extra[k] = v
-	}
-	return cfg
 }
 
 // GetFragments 返回当前指令片段列表（副本）。

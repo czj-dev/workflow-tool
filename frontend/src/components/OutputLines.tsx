@@ -17,7 +17,7 @@ interface OutputLinesProps {
 
 export function OutputLines({ lines, exitCode, className }: OutputLinesProps) {
   const { t } = useTranslation();
-  const { actions, runAction, isRunning } = useActionRunner();
+  const { actions, runAction, isRunning, currentId } = useActionRunner();
   const stderrPrefix = t("output.stderrPrefix");
   const lastIdx = lines.length - 1;
 
@@ -29,7 +29,9 @@ export function OutputLines({ lines, exitCode, className }: OutputLinesProps) {
           const click = actions.find((action) => action.id === source?.actionId)?.hmi?.tree?.click;
           const runResolved = async (result: Awaited<ReturnType<typeof ResolveTreeClick>>) => {
             if (isRunning(result.action)) throw new Error(t("tree.actionRunning"));
-            await runAction(result.action, result.params, false, Object.keys(result.params));
+            // 追加模式仅在目标 = 当前视图动作（自指）时启用：output 订阅按 currentId，
+            // 非自指的目标运行输出不在当前事件流上，只能走原前台路径（清空重来）。
+            await runAction(result.action, result.params, false, Object.keys(result.params), result.action === currentId);
           };
           return (
             <TreeBlock

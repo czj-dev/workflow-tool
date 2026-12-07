@@ -25,6 +25,13 @@ import (
 const fakeAICli = `#!/bin/sh
 printf '%s\n' '{"type":"session","id":"sess-1"}'
 printf 'PROMPT<%s>|STEP_NOTE<%s>\n' "$(cat)" "$STEP_NOTE" 1>&2
+if [ -n "$SUBAGENT_MODEL" ]; then
+  printf 'SUBAGENT_MODEL<%s>\n' "$SUBAGENT_MODEL" 1>&2
+fi
+if [ -f "$PI_CODING_AGENT_DIR/models.json" ]; then
+  models=$(tr -d '\n' < "$PI_CODING_AGENT_DIR/models.json")
+  printf 'PI_MODELS<%s>\n' "$models" 1>&2
+fi
 sleep "${FAKE_AI_SECONDS:-0}"
 printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你好"}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"你好"}],"stopReason":"stop","usage":{"input":10,"output":5,"totalTokens":15,"cost":{"total":0.0125}}}}'
@@ -40,6 +47,9 @@ func newAiSvc(t *testing.T, workflowYAML string) (*Service, string) {
 		t.Skip("假 AI CLI 是 sh 脚本")
 	}
 	dir := t.TempDir()
+	// 假 pi 的输出进入运行日志，始终使用测试配置，隔离本机 auth.json 与延时设置。
+	t.Setenv("WORKFLOW_TOOL_USER_HOME", t.TempDir())
+	t.Setenv("FAKE_AI_SECONDS", "0")
 	write := func(rel, content string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), mode); err != nil {

@@ -262,7 +262,7 @@ Python 脚本更稳的做法是在 wrapper 里加 `-u`（`python3 -u foo.py`）�
 - `children`：空即叶子
 - `properties`：可选的通用只读属性对象。字符串空值省略，布尔值保留显式 `false`；对象值按 key/value 递归展示。`foreground-info` 的 View 树使用 `class`、`text`、`content-desc`、`resource-id`、`package`、`index`、`drawing-order`、`bounds` 以及主要交互状态字段；`bounds` 为 `{left, top, right, bottom}`。
 
-树块交互：省略 `defaultExpandAll` 时默认展开 2 层；设置为 `true` 的帧（如 View 树、设备文件树）默认展开全部节点；非叶子行点击折叠/展开子树，「折叠/展开」按钮改全局深度；属性面板默认折叠，不参与树层级、搜索或复制文本；块内搜索命中 label 或 detail（命中+祖先保留，仅 detail 命中的行降透明）；叶子默认复制 `path` 并弹 toast；声明 `hmi.tree.click` 后，叶子改为运行其 `action`，并将 `params` 里的 `${{ node.path }}`、`${{ params.ZIP_NAME }}` 等表达式按当前节点和生成该帧的本次 action 参数求值。映射仅传显式列出的参数，目标 action 未映射的参数由其自身默认值处理；求值失败留在树页提示错误，成功运行切至目标 action 的独立输出页。再声明 `click.multi: true` 可开启勾选多选：每行前多出 checkbox，目录勾选即整棵子树全选/取消（部分选中呈半选态），行点击行为不变（仍是立即运行单个）；树底出现「下载选中 (N)」按钮，把全部选中叶子作为一次目标 action 运行——此时 `params` 表达式改用 `${{ nodes.paths }}`（选中叶子的 `path` 按树序换行拼接，`node.*` 不可用），而单击叶子时同一表达式求值为该节点单个 `path`，因此一套 `${{ nodes.paths }}` 映射可同时服务两种触发；未声明 `multi` 的树不渲染 checkbox 与批量按钮，行为零改动，接收方参数建议 `textarea` 类型、脚本按行切分（单值兼容）。目录行点击始终只折叠/展开；同一动作输出的所有树共用此规则。workflow 引用该 action 的 step 也读取此声明，内联 `run` 无 action HMI。深层树可横向滚动查看完整缩进。`MaxTreeNodes=5000` 是数据源可选用的截断工具，并非树帧发送器的全局硬限制；设备文件列表不设置节点数上限，由扫描时限控制。
+树块交互：省略 `defaultExpandAll` 时默认展开 2 层；设置为 `true` 的帧（如 View 树、设备文件树）默认展开全部节点；非叶子行点击折叠/展开子树，「折叠/展开」按钮改全局深度；属性面板默认折叠，不参与树层级、搜索或复制文本；块内搜索命中 label 或 detail（命中+祖先保留，仅 detail 命中的行降透明）；叶子默认复制 `path` 并弹 toast；声明 `hmi.tree.click` 后，叶子改为运行其 `action`，并将 `params` 里的 `${{ node.path }}`、`${{ params.ZIP_NAME }}` 等表达式按当前节点和生成该帧的本次 action 参数求值。映射仅传显式列出的参数，目标 action 未映射的参数由其自身默认值处理；求值失败留在树页提示错误，成功运行切至目标 action 的独立输出页；**目标 action 与出树 action 相同（自指）时**，不改切独立页——保留树帧与既有输出，本次运行的输出**追加到树帧下方**，行首以批次头（条目数 + 时间）标记批次边界，多次点击逐批累积（脚本自身的幂等与并发负责防重）。再声明 `click.multi: true` 可开启勾选多选：每行前多出 checkbox，目录勾选即整棵子树全选/取消（部分选中呈半选态），行点击行为不变（仍是立即运行单个）；树底出现「下载选中 (N)」按钮，把全部选中叶子作为一次目标 action 运行——此时 `params` 表达式改用 `${{ nodes.paths }}`（选中叶子的 `path` 按树序换行拼接，`node.*` 不可用），而单击叶子时同一表达式求值为该节点单个 `path`，因此一套 `${{ nodes.paths }}` 映射可同时服务两种触发；未声明 `multi` 的树不渲染 checkbox 与批量按钮，行为零改动，接收方参数建议 `textarea` 类型、脚本按行切分（单值兼容）。目录行点击始终只折叠/展开；同一动作输出的所有树共用此规则。workflow 引用该 action 的 step 也读取此声明，内联 `run` 无 action HMI。深层树可横向滚动查看完整缩进。`MaxTreeNodes=5000` 是数据源可选用的截断工具，并非树帧发送器的全局硬限制；设备文件列表不设置节点数上限，由扫描时限控制。
 
 adb 域（`list-files`、`foreground-info` 的 View 树）不经协议行——Go 侧直接构造同构帧以 `stream: "tree"` 发射；script/run 动作用 `##[tree` 协议行进入同一通道：
 
@@ -406,6 +406,80 @@ params:
 ```
 
 该动作的 `command.run` 需要本机 `jq`；运行前校验 `ARGS`，用 `jq @sh` 为设备侧 shell 逐参数引用，再用 Bash 位置参数构造本地 `adb` argv（`adb "$@"`）。缺少 `jq` 或 JSON 非法时直接报错，不会启动 Activity；有设备 serial 时只用所选设备执行，ADB 失败不会改用默认设备重试。
+
+### android-build
+
+**更新日期：2026-12-04**
+
+通用 Android 工程构建动作，GUI 直跑与 workflow 的 `action: android-build` 共用同一入口。复用现有 `command.run`、参数表单及 `arguments` 类型，不新增 YAML schema、API 或独立包装脚本；`command.timeout` 为 `10m`。
+
+#### 前置环境
+
+- 用户自行按 [Google Android CLI 安装文档](https://developer.android.com/tools/agents/android-cli/download) 安装支持 `build` 的 CLI，并确保 `android` 在 PATH 中。已验证版本 `1.1.16919734` 的 CLI 能力；**尚未验证通过该 CLI 构建真实工程**。
+- 本机已有可用的 JDK、Android SDK，目标工程本就能够构建；本动作不安装或配置这些环境。
+- 沿用现有 bash（Windows 使用 Git Bash）与 `jq` 依赖。deploy 构建脚本可能把构建机的 `jq` 携带到产物的 `bin/`，运行时该目录注入 PATH；未携带时用户须自行安装 `jq` 或预置 `bin/jq`（Windows 为 `bin/jq.exe`）。
+- CLI 缺失或不支持 `build` 时明确提示安装或升级，不自动安装、升级，也不回退到直接调用 Gradle Wrapper。CLI 是构建入口的包装，实际构建仍由 Gradle 执行，**不会自动提速**。
+
+#### 参数契约
+
+| 参数 | type | 默认值 | 说明 |
+|---|---|---|---|
+| `PROJECT_DIR` | `path` | 无，必填 | 工程根目录，由用户自己的全局配置或项目 preset 提供；不得写入维护者机器的绝对路径 |
+| `MODULE` | `text` | `:app` | Gradle 模块路径，支持嵌套路径，如 `:feature:app` |
+| `VARIANT` | `text` | `debug` | 工程已有且 CLI 支持的 variant，如 `debug` / `release`；不限制为固定下拉选项 |
+| `BUILD_ARGS` | `arguments` | `'[]'` | JSON 字符串，行结构为 `[{"flag":"…","values":["…"]}]`；保留行顺序、重复 flag 及每行值的顺序 |
+
+无值选项整段放在 `flag` 中，`values` 用空数组。例如：
+
+```yaml
+BUILD_ARGS: '[{"flag":"-Pmode=demo","values":[]},{"flag":"--offline","values":[]}]'
+```
+
+动作在 `PROJECT_DIR` 工作目录内运行，使用 **forced Gradle reference** `gradle://?<MODULE>@<VARIANT>`，额外参数经过 `--` 原样传给 Gradle（见 [官方 build 文档](https://developer.android.com/tools/agents/android-cli/commands/build)）。默认参数加上上述高级选项时，构建调用等价于：
+
+```bash
+android build 'gradle://?:app@debug' -- -Pmode=demo --offline
+```
+
+参数从环境变量作为数据读取，校验后构造安全 argv；不把用户输入原文拼入 shell 程序或交给 `eval`。路径与参数中的空格、引号、美元符号及 shell 元字符不会被 shell 二次展开或执行；运行入口原有的 `${VAR}` 模板展开规则仍然生效，API/CLI 调用需要保留模板原文时可沿用 `$literal` 包装。`BUILD_ARGS` 只接受一份 JSON 数组，行中仅允许 `flag` 和 `values`，不允许 NUL（按 Unicode 码点校验，兼容 jq 1.6）。Windows Git Bash 调用原生 CLI 时设置 `MSYS2_ARG_CONV_EXCL='*'`，避免 `-Pprefix=/opt/demo` 等参数被自动改写为 Windows 路径。必填值、工程目录、模块/variant 引用与参数形状无效时，在构建前明确失败；构建非零退出、流式 stdout/stderr、取消与超时沿用现有动作语义。
+
+#### GUI 项目预设
+
+在用户自己的 `config.yaml` 中设置 `XDZS_SPEECH_DIR` 为本机工程根目录，通用动作的两个项目预设如下（`presets` 片段）：
+
+```yaml
+presets:
+  - name: XDZS Debug
+    values:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ":vr-app"
+      VARIANT: debug
+  - name: XDZS Release
+    values:
+      PROJECT_DIR: "${XDZS_SPEECH_DIR}"
+      MODULE: ":vr-app"
+      VARIANT: release
+```
+
+GUI 沿用双态卡的预设环与展开态 preset chips；可选项目预设，也可打开参数表单设置工程目录、模块、variant 和高级参数，单次覆盖无需改保存的预设。其他工程保存自己的参数组合即可，不另建专用构建动作。
+
+#### 最小 workflow 调用
+
+用户在全局配置中提供 `ANDROID_PROJECT_DIR`；workflow 显式传入工程目录、模块与 variant，省略 `BUILD_ARGS` 即使用空列表：
+
+```yaml
+id: build-android
+title: 构建 Android 工程
+steps:
+  - id: build
+    action: android-build
+    params:
+      PROJECT_DIR: "${ANDROID_PROJECT_DIR}"
+      MODULE: ":app"
+      VARIANT: debug
+```
+
+本动作**仅构建，不提供 `apk_path` 输出**，不解析 CLI 输出或 `describe` 元数据；原 `find-apk`、安装、等待、启动及设备初始化步骤保持不变。旧 `xdzs-build-app` 退役，无兼容别名；仓库外自定义动作、工作流或调度的旧 ID 引用须手动迁移为 `android-build` 并显式提供项目参数。XDZS 调试链的调用见 [workflow 示例](workflow.md#真实业务链路)。
 
 ### 最简动作
 

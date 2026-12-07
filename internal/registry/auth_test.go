@@ -98,9 +98,10 @@ func TestLoadAuthEmptyFile(t *testing.T) {
 
 func TestLoadAuthCorruptFile(t *testing.T) {
 	for name, content := range map[string]string{
-		"语法损坏":   "{not json",
+		"语法损坏":    "{not json",
 		"顶层非对象":   `["AI_AUTH_KEY"]`,
-		"值为非字符串": `{"AI_AUTH_KEY": 123}`,
+		"顶层 null": `null`,
+		"值为非字符串":  `{"AI_AUTH_KEY": 123}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "auth.json")

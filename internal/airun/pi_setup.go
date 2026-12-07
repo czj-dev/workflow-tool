@@ -9,12 +9,30 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"workflow-tool/internal/registry"
 )
+
+func subagentModelRef(raw string) (selector, registrationID string, err error) {
+	model, err := registry.NormalizeSubagentModel(raw)
+	if err != nil || model == "" {
+		return "", "", err
+	}
+	provider, id, qualified := strings.Cut(model, "/")
+	if !qualified {
+		return piProviderID + "/" + model, model, nil
+	}
+	if provider == piProviderID {
+		return model, id, nil
+	}
+	return model, "", nil
+}
 
 // piProviderID 是 models.json 里固定的自定义 provider 名，--model argv 的
 // workflow-tool/<model> 前缀与之对应（runner 侧的 piProviderPrefix）。
@@ -30,41 +48,65 @@ const (
 	cfgKeyLegacyCLI = "AI_CLI"
 )
 
-// pi hermetic 目录名（挂在应用目录下）：agent 目录经 env PI_CODING_AGENT_DIR 注入，
-// 会话目录经 --session-dir argv 注入；用户自己的 ~/.pi 配置不生效。
+// pi hermetic 目录名（挂在应用目录下）：每次运行使用 pi-agent/.run-* 下的
+// 独立 agent 目录，避免并发运行互相覆盖 models.json。会话目录仍固定，供 resume 续接。
 const (
 	piAgentDirName   = "pi-agent"
 	piSessionDirName = "pi-sessions"
 )
 
-// piPaths 返回 hermetic 的 agent 目录与会话目录。
-func piPaths(baseDir string) (agentDir, sessionDir string) {
-	return filepath.Join(baseDir, piAgentDirName), filepath.Join(baseDir, piSessionDirName)
+// piPaths 返回本次运行专属的 agent 目录与共享会话目录。
+func piPaths(baseDir string) (agentDir, sessionDir string, cleanup func(), err error) {
+	agentRoot := filepath.Join(baseDir, piAgentDirName)
+	if err := os.MkdirAll(agentRoot, 0o755); err != nil {
+		return "", "", nil, fmt.Errorf("创建 pi agent 根目录失败: %w", err)
+	}
+	agentDir, err = os.MkdirTemp(agentRoot, ".run-*")
+	if err != nil {
+		return "", "", nil, fmt.Errorf("创建 pi 运行目录失败: %w", err)
+	}
+	cleanup = func() {
+		_ = os.RemoveAll(agentDir)
+	}
+	return agentDir, filepath.Join(baseDir, piSessionDirName), cleanup, nil
 }
 
-// setupPI 是 Build 的 pi 初始化入口：解析可执行 → 校验三键 → 建 hermetic 目录 →
-// 写 models.json，返回 AIConfig 需要的四个终值字段。
-func setupPI(baseDir string, global map[string]string) (piBin, model, agentDir, sessionDir string, err error) {
+// setupPI 是 Build 的 pi 初始化入口：解析可执行 → 校验三键 → 建本次运行专属
+// hermetic 目录 → 复制扩展和代理定义 → 写 models.json。
+func setupPI(baseDir string, global map[string]string, subagentID string) (piBin, model, agentDir, sessionDir string, cleanup func(), err error) {
 	piBin, err = resolvePiBin(global, baseDir)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", nil, err
 	}
 	var baseURL string
 	baseURL, model, err = validatePIConfig(global)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", nil, err
 	}
-	agentDir, sessionDir = piPaths(baseDir)
-	if err := os.MkdirAll(agentDir, 0o755); err != nil {
-		return "", "", "", "", fmt.Errorf("创建 pi agent 目录失败: %w", err)
+	agentDir, sessionDir, cleanup, err = piPaths(baseDir)
+	if err != nil {
+		return "", "", "", "", nil, err
 	}
-	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
-		return "", "", "", "", fmt.Errorf("创建 pi 会话目录失败: %w", err)
+	failed := true
+	defer func(cleanup func()) {
+		if failed {
+			cleanup()
+		}
+	}(cleanup)
+	if err := copyPIAssets(filepath.Join(baseDir, piAgentDirName), agentDir); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("复制 pi agent 资源失败: %w", err)
 	}
-	if err := writePIModels(agentDir, baseURL, model); err != nil {
-		return "", "", "", "", fmt.Errorf("写 pi models.json 失败: %w", err)
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("创建 pi 会话目录失败: %w", err)
 	}
-	return piBin, model, agentDir, sessionDir, nil
+	if err := os.Chmod(sessionDir, 0o700); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("设置 pi 会话目录权限失败: %w", err)
+	}
+	if err := writePIModels(agentDir, baseURL, model, subagentID); err != nil {
+		return "", "", "", "", nil, fmt.Errorf("写 pi models.json 失败: %w", err)
+	}
+	failed = false
+	return piBin, model, agentDir, sessionDir, cleanup, nil
 }
 
 // resolvePiBin 按优先级解析 pi 可执行路径：config.yaml AI_PI_BIN（显式路径）>
@@ -125,12 +167,87 @@ func validatePIConfig(global map[string]string) (baseURL, model string, err erro
 	return strings.TrimSpace(global[cfgKeyBaseURL]), strings.TrimSpace(global[cfgKeyModel]), nil
 }
 
+func copyPIAssets(sourceDir, targetDir string) error {
+	for _, name := range []string{"extensions", "agents", "models.json"} {
+		sourcePath := filepath.Join(sourceDir, name)
+		if _, err := os.Stat(sourcePath); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if err := copyPIPath(sourcePath, filepath.Join(targetDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyPIPath(sourcePath, targetPath string) error {
+	info, err := os.Stat(sourcePath)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copyPIFile(sourcePath, targetPath, info.Mode())
+	}
+	if err := os.MkdirAll(targetPath, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return filepath.WalkDir(sourcePath, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(sourcePath, path)
+		if err != nil {
+			return err
+		}
+		if relative == "." {
+			return nil
+		}
+		destination := filepath.Join(targetPath, relative)
+		if entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(destination, info.Mode().Perm())
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		fileInfo, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		return copyPIFile(path, destination, fileInfo.Mode())
+	})
+}
+
+func copyPIFile(sourcePath, targetPath string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return err
+	}
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode.Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		target.Close()
+		return err
+	}
+	return target.Close()
+}
+
 // ---- models.json ----
 
-// piModelsFile 是 pi agent 目录下 models.json 的结构：只声明 workflow-tool 用到的
-// 字段，未知字段不写（pi 对 provider 配置的其他字段有默认值）。
 type piModelsFile struct {
-	Providers map[string]piProviderCfg `json:"providers"`
+	Providers map[string]json.RawMessage `json:"providers"`
 }
 
 type piProviderCfg struct {
@@ -146,22 +263,45 @@ type piProviderModel struct {
 
 // writePIModels 把 provider 配置原子写进 agentDir/models.json（临时文件 + rename）。
 // 内容不变时跳过——并发 Build 同内容 last-write-wins 无害。
-func writePIModels(agentDir, baseURL, model string) error {
-	mf := piModelsFile{Providers: map[string]piProviderCfg{
-		piProviderID: {
-			BaseURL: baseURL,
-			API:     "openai-completions",
-			APIKey:  "${" + cfgKeyAuthKey + "}",
-			Models:  []piProviderModel{{ID: model}},
-		},
-	}}
-	data, err := json.MarshalIndent(mf, "", "  ")
+func writePIModels(agentDir, baseURL, model, subagentID string) error {
+	models := []piProviderModel{{ID: model}}
+	if subagentID != "" && subagentID != model {
+		models = append(models, piProviderModel{ID: subagentID})
+	}
+	provider, err := json.Marshal(piProviderCfg{
+		BaseURL: baseURL,
+		API:     "openai-completions",
+		APIKey:  "${" + cfgKeyAuthKey + "}",
+		Models:  models,
+	})
+	if err != nil {
+		return err
+	}
+
+	dst := filepath.Join(agentDir, "models.json")
+	document := map[string]json.RawMessage{}
+	if existing, err := os.ReadFile(dst); err == nil {
+		if err := json.Unmarshal(existing, &document); err != nil {
+			return fmt.Errorf("解析现有 models.json: %w", err)
+		}
+	}
+	providers := map[string]json.RawMessage{}
+	if raw, ok := document["providers"]; ok {
+		if err := json.Unmarshal(raw, &providers); err != nil {
+			return fmt.Errorf("解析 models.json providers: %w", err)
+		}
+	}
+	providers[piProviderID] = provider
+	document["providers"], err = json.Marshal(providers)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 
-	dst := filepath.Join(agentDir, "models.json")
 	if cur, err := os.ReadFile(dst); err == nil && bytes.Equal(cur, data) {
 		return nil
 	}

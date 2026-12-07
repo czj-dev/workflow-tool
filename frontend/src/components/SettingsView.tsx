@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,21 +13,14 @@ import { useActionRunner } from "../hooks/useActionRunner";
 const EYEBROW =
   "font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/80";
 
-// Agent 三键表单草稿（auth.json 已知三字段；未知键由后端保存时原样保留，前端不感知）
-type AgentDraft = { baseUrl: string; authKey: string; model: string };
-const draftOf = (cfg: { baseUrl: string; authKey: string; model: string }): AgentDraft => ({
-  baseUrl: cfg.baseUrl,
-  authKey: cfg.authKey,
-  model: cfg.model,
-});
-
 // 设置页：主题 segmented (Light/Dark/System) + 语言 segmented (中文/English) +
-// Agent 三键（用户级 auth.json，密钥遮蔽输入）+ 内容管理。
+// Agent 配置（用户级 auth.json，密钥遮蔽输入）+ 内容管理。
 // 原先散落在侧边栏 Footer 的 cycleTheme + 语言切换归拢于此，释放 Sidebar 空间。
 export function SettingsView() {
   const { t, i18n } = useTranslation();
   const { theme, setTheme } = useTheme();
-  const { setView, agentConfig, saveAgentConfig } = useActionRunner();
+  const { setView, agentSettings } = useActionRunner();
+  const { values, isDirty, isSaving, hasLoadError, hasSaveError, update, save, retryLoad } = agentSettings;
   const lang = i18n.language?.startsWith("zh") ? "zh" : "en";
 
   const handleLang = (v: string) => {
@@ -35,25 +28,7 @@ export function SettingsView() {
     localStorage.setItem("lang", v);
   };
 
-  // Agent 三键本地草稿：dirty 期间不跟随 provider（agentConfig 异步加载/保存回写），
-  // 模式同 GlobalConfigEditor 的 render-time 同步。
-  const [draft, setDraft] = useState<AgentDraft>(() => draftOf(agentConfig));
-  const [dirty, setDirty] = useState(false);
-  const [prevAgent, setPrevAgent] = useState(agentConfig);
-  if (agentConfig !== prevAgent) {
-    setPrevAgent(agentConfig);
-    if (!dirty) setDraft(draftOf(agentConfig));
-  }
-
-  const updateAgent = (field: keyof AgentDraft, v: string) => {
-    setDraft((prev) => ({ ...prev, [field]: v }));
-    setDirty(true);
-  };
-
-  const saveAgent = async () => {
-    await saveAgentConfig(draft);
-    setDirty(false);
-  };
+  const agentFieldId = useId();
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -61,83 +36,113 @@ export function SettingsView() {
         <SidebarTrigger />
         <h1 className="text-sm font-semibold">{t("settings.title")}</h1>
       </header>
-      <div className="p-6 space-y-8 max-w-md">
-        {/* 主题 */}
-        <section className="space-y-2">
-          <label className={EYEBROW}>{t("settings.theme")}</label>
-          <Tabs value={theme} onValueChange={(v) => setTheme(v as "light" | "dark" | "system")}>
-            <TabsList>
-              <TabsTrigger value="light">{t("theme.light")}</TabsTrigger>
-              <TabsTrigger value="dark">{t("theme.dark")}</TabsTrigger>
-              <TabsTrigger value="system">{t("theme.system")}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </section>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="p-6 space-y-8 max-w-md">
+          {/* 主题 */}
+          <section className="space-y-2">
+            <label className={EYEBROW}>{t("settings.theme")}</label>
+            <Tabs value={theme} onValueChange={(v) => setTheme(v as "light" | "dark" | "system")}>
+              <TabsList>
+                <TabsTrigger value="light">{t("theme.light")}</TabsTrigger>
+                <TabsTrigger value="dark">{t("theme.dark")}</TabsTrigger>
+                <TabsTrigger value="system">{t("theme.system")}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </section>
 
-        {/* 语言 */}
-        <section className="space-y-2">
-          <label className={EYEBROW}>{t("settings.language")}</label>
-          <Tabs value={lang} onValueChange={handleLang}>
-            <TabsList>
-              <TabsTrigger value="zh">中文</TabsTrigger>
-              <TabsTrigger value="en">English</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </section>
+          {/* 语言 */}
+          <section className="space-y-2">
+            <label className={EYEBROW}>{t("settings.language")}</label>
+            <Tabs value={lang} onValueChange={handleLang}>
+              <TabsList>
+                <TabsTrigger value="zh">中文</TabsTrigger>
+                <TabsTrigger value="en">English</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </section>
 
-        {/* Agent：三键存用户级 auth.json（0600），不进 config.yaml / 应用打包 */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className={EYEBROW}>{t("settings.agent")}</label>
-            <IconButton
-              icon={FloppyDiskIcon}
-              label={t("settings.agentSave")}
-              variant={dirty ? "default" : "outline"}
-              dot={dirty}
-              disabled={!dirty}
-              onClick={saveAgent}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">{t("settings.agentBaseUrl")}</label>
-            <Input
-              className="h-8 font-mono text-xs"
-              value={draft.baseUrl}
-              onChange={(e) => updateAgent("baseUrl", e.target.value)}
-              placeholder={t("settings.agentBaseUrlPlaceholder")}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">{t("settings.agentAuthKey")}</label>
-            <Input
-              className="h-8 font-mono text-xs"
-              type="password"
-              value={draft.authKey}
-              onChange={(e) => updateAgent("authKey", e.target.value)}
-              placeholder={t("settings.agentAuthKeyPlaceholder")}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">{t("settings.agentModel")}</label>
-            <Input
-              className="h-8 font-mono text-xs"
-              value={draft.model}
-              onChange={(e) => updateAgent("model", e.target.value)}
-              placeholder={t("settings.agentModelPlaceholder")}
-            />
-          </div>
-          <p className="font-mono text-[11px] leading-relaxed text-muted-foreground/80">
-            {t("settings.agentHint")}
-          </p>
-        </section>
+          {/* Agent 配置存用户级 auth.json（0600），不进应用打包。 */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className={EYEBROW}>{t("settings.agent")}</label>
+              <IconButton
+                icon={FloppyDiskIcon}
+                label={t("settings.agentSave")}
+                variant={isDirty ? "default" : "outline"}
+                dot={isDirty}
+                disabled={!isDirty || isSaving}
+                onClick={save}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={`${agentFieldId}-base-url`} className="text-xs text-muted-foreground">{t("settings.agentBaseUrl")}</label>
+              <Input
+                id={`${agentFieldId}-base-url`}
+                className="h-8 font-mono text-xs"
+                disabled={!values}
+                value={values?.baseUrl ?? ""}
+                onChange={(e) => update("baseUrl", e.target.value)}
+                placeholder={t("settings.agentBaseUrlPlaceholder")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={`${agentFieldId}-auth-key`} className="text-xs text-muted-foreground">{t("settings.agentAuthKey")}</label>
+              <Input
+                id={`${agentFieldId}-auth-key`}
+                className="h-8 font-mono text-xs"
+                type="password"
+                disabled={!values}
+                value={values?.authKey ?? ""}
+                onChange={(e) => update("authKey", e.target.value)}
+                placeholder={t("settings.agentAuthKeyPlaceholder")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={`${agentFieldId}-model`} className="text-xs text-muted-foreground">{t("settings.agentModel")}</label>
+              <Input
+                id={`${agentFieldId}-model`}
+                className="h-8 font-mono text-xs"
+                disabled={!values}
+                value={values?.model ?? ""}
+                onChange={(e) => update("model", e.target.value)}
+                placeholder={t("settings.agentModelPlaceholder")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={`${agentFieldId}-subagent-model`} className="text-xs text-muted-foreground">
+                {t("settings.agentSubagentModel")}
+              </label>
+              <Input
+                id={`${agentFieldId}-subagent-model`}
+                className="h-8 font-mono text-xs"
+                disabled={!values}
+                value={values?.subagentModel ?? ""}
+                onChange={(e) => update("subagentModel", e.target.value)}
+                placeholder={t("settings.agentSubagentModelPlaceholder")}
+              />
+            </div>
+            {hasLoadError && (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-xs text-destructive">{t("settings.agentLoadError")}</p>
+                <Button variant="outline" size="sm" onClick={retryLoad}>
+                  {t("settings.agentLoadRetry")}
+                </Button>
+              </div>
+            )}
+            {hasSaveError && <p role="alert" className="text-xs text-destructive">{t("settings.agentSaveError")}</p>}
+            <p className="font-mono text-[11px] leading-relaxed text-muted-foreground/80">
+              {t("settings.agentHint")}
+            </p>
+          </section>
 
-        {/* 内容管理：全页片段视图的唯一入口（日常取用走 ⌘/Ctrl+K 抽屉） */}
-        <section className="space-y-2">
-          <label className={EYEBROW}>{t("settings.content")}</label>
-          <Button variant="outline" onClick={() => setView("fragments")}>
-            {t("settings.manageFragments")}
-          </Button>
-        </section>
+          {/* 内容管理：全页片段视图的唯一入口（日常取用走 ⌘/Ctrl+K 抽屉） */}
+          <section className="space-y-2">
+            <label className={EYEBROW}>{t("settings.content")}</label>
+            <Button variant="outline" onClick={() => setView("fragments")}>
+              {t("settings.manageFragments")}
+            </Button>
+          </section>
+        </div>
       </div>
     </main>
   );

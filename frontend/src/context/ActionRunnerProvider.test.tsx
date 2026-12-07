@@ -233,6 +233,62 @@ describe("ActionRunnerProvider", () => {
     expect(trees[1]).toMatchObject({ kind: "tree", id: 1 });
   });
 
+  it("append 模式保留树帧、追加运行头，新运行 seq=1 正常续接不卡", async () => {
+    mockListActions.mockResolvedValue({ actions: [{ id: "a1", hmi: { tree: {} } }], errors: [] });
+    const { result } = renderHook(() => useActionRunner(), { wrapper });
+    await act(() => Promise.resolve());
+    // 第一轮浏览：树帧 + done（独占号 2，前端 gate 消费到 3）
+    await act(async () => { await result.current.runAction("a1", { INNER_PATH: "" }); });
+    act(() => {
+      _emitForTest("action:a1:output", {
+        data: { stream: "tree", seq: 1, line: JSON.stringify({ title: "T", nodes: [{ label: "n", kind: "dir" }], source: { actionId: "a1", params: {}, protocol: "script" } }) },
+      });
+      _emitForTest("action:a1:done", { data: { seq: 2, exitCode: 0 } });
+    });
+    await act(() => Promise.resolve());
+    const base = result.current.lines.length;
+    expect(result.current.lines[base - 1]).toMatchObject({ kind: "text" }); // 浏览退出码行
+
+    // 第二轮追加下载：传 INNER_PATH 多条目，验证运行头
+    await act(async () => {
+      await result.current.runAction("a1", { INNER_PATH: "logs/a.log\nlogs/b.log" }, false, [], true);
+    });
+    expect(result.current.lines).toHaveLength(base + 1);
+    expect(result.current.lines[base]).toMatchObject({ kind: "text" });
+    expect((result.current.lines[base] as { text: string }).text).toContain("2");
+    expect(result.current.status).toBe("running");
+
+    // 新运行从 seq=1 起号：若上一轮 gate 残留，这两行会永久卡 pending
+    act(() => {
+      _emitForTest("action:a1:output", { data: { stream: "stdout", line: "downloading...", seq: 1 } });
+      _emitForTest("action:a1:output", { data: { stream: "stdout", line: "saved 2", seq: 2 } });
+    });
+    expect(result.current.lines[base + 1]).toEqual({ kind: "text", text: "downloading..." });
+    expect(result.current.lines[base + 2]).toEqual({ kind: "text", text: "saved 2" });
+    // 树帧保留在顶部
+    expect(result.current.lines.filter((it) => it.kind === "tree")).toHaveLength(1);
+  });
+
+  it("append 撞后端正在运行时不丢正在跑那轮的后续事件（gate 哨兵重对齐）", async () => {
+    mockListActions.mockResolvedValue({ actions: [{ id: "a1" }], errors: [] });
+    const { result } = renderHook(() => useActionRunner(), { wrapper });
+    await act(() => Promise.resolve());
+    // 第一轮运行 seq 1..5 依次出队
+    await act(async () => { await result.current.runAction("a1"); });
+    act(() => {
+      for (let s = 1; s <= 5; s++) {
+        _emitForTest("action:a1:output", { data: { stream: "stdout", line: `early-${s}`, seq: s } });
+      }
+    });
+    // 追加失败（后端撞锁）→ 乐观 header 已入，gate 需以哨兵 0 重对齐
+    mockRunAction.mockRejectedValue(new Error("动作 a1 正在运行"));
+    await act(async () => { await result.current.runAction("a1", {}, false, [], true); });
+    act(() => {
+      _emitForTest("action:a1:output", { data: { stream: "stdout", line: "later", seq: 6 } });
+    });
+    expect(result.current.lines.at(-1)).toEqual({ kind: "text", text: "later" });
+  });
+
   it("未声明 hmi.tree 的 tree 流作为普通文本显示", async () => {
     mockListActions.mockResolvedValue({ actions: [{ id: "a1" }], errors: [] });
     const { result } = renderHook(() => useActionRunner(), { wrapper });

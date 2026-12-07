@@ -74,6 +74,10 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 	// 流入 vars 层（密钥防泄漏依赖它在查找源里缺席）；密钥值本身是明文无嵌套，
 	// 原样回填即可。之后的 vars / resolveInputs / setupPI / envInputs 一律消费终值。
 	global = resolveGlobalExcludingSecrets(ctx, global, deps.Builtins)
+	subagentSelector, subagentID, err := subagentModelRef(global[registry.SubagentModelKey])
+	if err != nil {
+		return nil, err
+	}
 
 	inputs, fromDefault, err := resolveInputs(t.Params, opts.Params, global)
 	if err != nil {
@@ -141,25 +145,33 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 	// pi 侧初始化（pi_setup.go）：可执行解析、三键校验、hermetic 目录与 models.json。
 	// 生效 config 层（auth 合并后）缺键在这里早失败——hermetic 设计下没有它们 pi
 	// 必然无模型可用，早失败优于流内报错。
-	piBin, model, agentDir, sessionDir, err := setupPI(deps.BaseDir, global)
+	piBin, model, agentDir, sessionDir, cleanupAgentDir, err := setupPI(deps.BaseDir, global, subagentID)
 	if err != nil {
 		return nil, err
 	}
+	keepAgentDir := false
+	defer func() {
+		if !keepAgentDir {
+			cleanupAgentDir()
+		}
+	}()
 
 	cfg := runner.AIConfig{
-		PiBin:        piBin,
-		Model:        model,
-		Rules:        LoadRules(deps.BaseDir),
-		SystemPrompt: runner.Expand(ctx, systemTmpl, vars, deps.Builtins),
-		Prompt:       prompt,
-		Resume:       resume,
-		Cwd:          cwd,
-		Timeout:      lt.Timeout,
-		Env:          runner.ExpandMap(ctx, runner.MergeEnv(t.Env, opts.ExtraEnv), vars, deps.Builtins),
-		Inputs:       envInputs(global, inputs),
-		AgentDir:     agentDir,
-		SessionDir:   sessionDir,
-		BaseDir:      deps.BaseDir,
+		PiBin:           piBin,
+		Model:           model,
+		SubagentModel:   subagentSelector,
+		Rules:           LoadRules(deps.BaseDir),
+		SystemPrompt:    runner.Expand(ctx, systemTmpl, vars, deps.Builtins),
+		Prompt:          prompt,
+		Resume:          resume,
+		Cwd:             cwd,
+		Timeout:         lt.Timeout,
+		Env:             runner.ExpandMap(ctx, runner.MergeEnv(t.Env, opts.ExtraEnv), vars, deps.Builtins),
+		Inputs:          envInputs(global, inputs),
+		AgentDir:        agentDir,
+		CleanupAgentDir: cleanupAgentDir,
+		SessionDir:      sessionDir,
+		BaseDir:         deps.BaseDir,
 	}
 
 	// config.yaml 残留 AI_CLI：pi 是唯一运行器，忽略并警告（BuildWarnings）。
@@ -186,11 +198,12 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 		cfg.SkillReport = []string{fmt.Sprintf("[skill] 绑定 %d 个 skill（零拷贝直传）：%s",
 			len(t.Skills), strings.Join(t.Skills, ", "))}
 	}
+	keepAgentDir = true
 	return &runner.AIRunner{Cfg: cfg}, nil
 }
 
 // mergedGlobal 合出本次运行生效的 config 层：auth.json（用户级 Agent 配置，
-// Deps.AgentConfig 现读）非空值覆盖 config.yaml 同名键，其余 config.yaml 键原样
+// Deps.AgentConfig 现读）仅已知 Agent 键的非空值覆盖 config.yaml 同名键，其余 config.yaml 键原样
 // 保留。AgentConfig 为 nil（仅测试场景）或返回空 map 时退化为 config.yaml 本身，
 // 行为与迁移前一致。auth 值为空白视作未配置——Settings 里清空一格不至于废掉
 // 整个 config.yaml 回退层。
@@ -209,10 +222,8 @@ func mergedGlobal(global map[string]string, agentCfg func() (map[string]string, 
 	for k, v := range global {
 		merged[k] = v
 	}
-	for k, v := range auth {
-		if strings.TrimSpace(v) != "" {
-			merged[k] = v
-		}
+	for _, k := range agentKeysIn(auth) {
+		merged[k] = auth[k]
 	}
 	return merged, nil
 }
@@ -237,12 +248,12 @@ func resolveGlobalExcludingSecrets(ctx context.Context, global map[string]string
 	return resolved
 }
 
-// agentKeysIn 列出 global 里非空的 Agent 三键——config.yaml 残留检测：
+// agentKeysIn 列出配置里非空的已知 Agent 四键，供 auth 合并与 config.yaml 残留检测共用。
 // auth.json 成为正源后残留值仍生效（auth 覆盖或直接回退），但属过渡态，
 // Build 以一条 BuildWarning 提示收口（对齐 AI_CLI 残留警告模式）。
 func agentKeysIn(global map[string]string) []string {
 	var keys []string
-	for _, k := range []string{cfgKeyBaseURL, cfgKeyAuthKey, cfgKeyModel} {
+	for _, k := range []string{cfgKeyBaseURL, cfgKeyAuthKey, cfgKeyModel, registry.SubagentModelKey} {
 		if strings.TrimSpace(global[k]) != "" {
 			keys = append(keys, k)
 		}

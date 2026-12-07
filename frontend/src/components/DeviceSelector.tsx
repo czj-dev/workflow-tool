@@ -65,6 +65,8 @@ export function DeviceSelector() {
   }, []);
 
   useEffect(() => {
+    // 首次取设备列表前同步置 loading，保持挂载与手动刷新的同一条路径。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh();
   }, [refresh]);
 

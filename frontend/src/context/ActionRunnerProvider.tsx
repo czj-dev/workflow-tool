@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Events } from "@wailsio/runtime";
 import { useTranslation } from "react-i18next";
+import { useAgentSettings } from "../hooks/useAgentSettings";
 import {
   findDropInput,
   valueForInput,
@@ -17,9 +18,7 @@ import {
   ListActions,
   RunAction,
   CancelAction,
-  GetAgentConfig,
   GetGlobalConfig,
-  SetAgentConfig,
   SetGlobalConfig,
   GetVarReferenceCounts,
   GetFragments,
@@ -53,7 +52,6 @@ import {
 } from "../../bindings/workflow-tool/internal/api/service.js";
 import type {
   ActionItem,
-  AgentConfig,
   AiTaskItem,
   ScheduleInput,
   ScheduleItem,
@@ -192,7 +190,7 @@ export interface RunnerContextValue {
   // Phase 3 新增
   globalConfig: Record<string, string>;
   // Agent 三键当前值（用户级 auth.json；Settings → Agent 表单初值）
-  agentConfig: AgentConfig;
+  agentSettings: ReturnType<typeof useAgentSettings>;
   varRefCounts: Record<string, number | undefined>;
   formValues: Record<string, string>;
   view: RunnerView;
@@ -280,7 +278,8 @@ export interface RunnerContextValue {
   // runWorkflow / runAi 单点发生，读取经 useActionUsage(bucket)——各视图与侧栏共用这一份，
   // 跑一次即所有排序同步刷新。
   usage: UsageByBucket;
-  runAction: (id: string, params?: Record<string, any>, background?: boolean, literalKeys?: string[]) => Promise<void>;
+  // append：tree 点击（目标 === currentId）专用——保留现有输出、新运行续接追加（见 runAction 实现）
+  runAction: (id: string, params?: Record<string, string | undefined>, background?: boolean, literalKeys?: string[], append?: boolean) => Promise<void>;
   // 上次运行时实际使用的 params（按 id 索引，action / workflow / ai 共用）。空对象表示无参运行过。
   // 存在即代表"跑过至少一次"，OutputToolbar / WorkflowView 据此显示再跑入口。
   lastRunParams: Record<string, Record<string, string>>;
@@ -314,9 +313,6 @@ export interface RunnerContextValue {
   copyOutput: () => Promise<void>;
   selectPreset: (actionId: string, presetName: string) => void;
   saveGlobalConfig: (kv: Record<string, string>) => Promise<void>;
-  // Agent 三键保存（Settings → Agent 表单）：只收三个已知字段；auth.json 里的未知键
-  // 由后端保存时原样保留（前端不感知）
-  saveAgentConfig: (cfg: { baseUrl: string; authKey: string; model: string }) => Promise<void>;
   saveFragments: (list: Fragment[]) => Promise<void>;
   setView: (v: RunnerView) => void;
   setFormValue: (id: string, value: string) => void;
@@ -332,7 +328,7 @@ export interface RunnerContextValue {
     description: string,
     valuesOverride?: Record<string, string>,
   ) => Promise<void>;
-  runWorkflow: (id: string, params?: Record<string, any>, background?: boolean) => Promise<void>;
+  runWorkflow: (id: string, params?: Record<string, string>, background?: boolean) => Promise<void>;
   cancelWorkflow: () => void;
   selectWorkflow: (id: string) => void;
   getWorkflowYaml: (id: string) => Promise<string>;
@@ -378,13 +374,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("idle");
   const [exitInfo, setExitInfo] = useState<ExitInfo | null>(null);
   const [globalConfig, setGlobalConfig] = useState<Record<string, string>>({});
-  // Agent 三键（auth.json）：AI 运行时由后端按次合并生效，前端只在 Settings → Agent 编辑
-  const [agentConfig, setAgentConfig] = useState<AgentConfig>({
-    baseUrl: "",
-    authKey: "",
-    model: "",
-    extra: undefined,
-  });
+  const agentSettings = useAgentSettings();
   const [varRefCounts, setVarRefCounts] = useState<Record<string, number | undefined>>({});
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [view, setViewState] = useState<RunnerView>("output");
@@ -496,9 +486,14 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
   //        丢几条取决于 Wails 的乱序投递窗口有多宽。可见后果的天花板：被丢的若是一次
   //        logcat 重放的 head 帧而 chunk 仍被应用，日志列表照常出行，只是 matched/total
   //        与 tag 直方图停在旧值；下一次改规则或清空触发新重放即自愈——不破坏事件协议。
-  const resetSeqState = (nextSeq = 0) => {
+  // 只重置两套 seq 队列（不动 treeSeqRef）：追加模式保留既有树帧行，treeSeq 打回 0
+  // 会让树帧行的 React key 与新行冲突（见 runAction 的 append 分支）。
+  const resetSeqOnly = (nextSeq = 0) => {
     seqStateRef.current = { nextSeq, pending: new Map() };
     seqGateRef.current = { nextSeq, pending: new Map(), consumed: new Set() };
+  };
+  const resetSeqState = (nextSeq = 0) => {
+    resetSeqOnly(nextSeq);
     // 行桶已清/将清，树帧 id 从头计（与 lines 状态同步重置，避免 key 冲突隐患）
     treeSeqRef.current = 0;
   };
@@ -529,7 +524,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
       );
     }, 120);
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ——— logcat 事件落地 ———
@@ -802,21 +796,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     GetGlobalConfig()
       .then((g) => setGlobalConfig((g ?? {}) as Record<string, string>))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 挂载时拉取 Agent 三键（用户级 auth.json）：缺失=零值表单；损坏=后端报 error，
-  // 这里归空表单不阻塞设置页（保存时后端会拒绝覆盖损坏文件并返回原因）。
-  // async + try/catch（同 refreshSchedules）：读失败不影响其余挂载拉取。
-  useEffect(() => {
-    const load = async () => {
-      try {
-        setAgentConfig(await GetAgentConfig());
-      } catch {
-        // 读失败保持空表单
-      }
-    };
-    void load();
   }, []);
 
   // 挂载时拉取指令片段
@@ -831,7 +810,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     GetVarReferenceCounts()
       .then((m) => setVarRefCounts(m ?? {}))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 挂载时拉取 workflow 列表
@@ -1048,7 +1026,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId]);
 
-  const runAction = async (id: string, params: Record<string, any> = {}, background = false, literalKeys: string[] = []) => {
+  const runAction = async (id: string, params: Record<string, string | undefined> = {}, background = false, literalKeys: string[] = [], append = false) => {
     const action = actions.find((a) => a.id === id);
     const resolved = resolveActionParams(action?.params, globalConfig, params);
     const ignored = action?.stream === "logcat" && hasValidLogcatFilter(resolved.FILTER) ? ["TAG"] : [];
@@ -1065,7 +1043,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
         .filter((p) => params[p.id] === undefined && p.default)
         .map((p) => [p.id, p.default])),
       ...params,
-    }, globalConfig);
+    } as Record<string, string>, globalConfig);
     const mappedKeys = literalKeys.filter((key) => typeof effectiveParams[key] === "string");
     lastLiteralKeysRef.current = { ...lastLiteralKeysRef.current, [id]: mappedKeys };
     setLastRunParams((prev) => ({ ...prev, [id]: { ...effectiveParams } }));
@@ -1074,29 +1052,44 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     // background=true（grid 卡片 run 按钮）：只登记 runningIds 驱动徽标，不切视图/不清输出，
     // 用户留在 grid 继续操作；要看输出就点卡片本体走前台路径（单缓冲不恢复是已知限制）。
     if (!background) {
-      setLines([]);
-      resetSeqState(1); // 新一轮运行：后端序号从 1 起，不用哨兵（乱序首帧仍正确挂 pending）
-      setCurrentId(id);
-      setStatus("running");
-      setExitInfo(null);
-      setSelectedPreset(null);
-      // 点火即关表单抽屉：输出属于主区视图（output / logcat），不再有「发射态」。
-      setFormSheetOpen(false);
-      if (action?.stream === "logcat") {
-        logcatBufferRef.current = [];
-        setLogcatEntries([]);
-        // 把本次运行的服务端预过滤参数带入面板规则（映射见 ruleFromParams）。
-        // 初始规则后端已从同一 params 编译，登记 synced 后防抖不再重复下发。
-        const rule = ruleFromParams(effectiveParams);
-        logcatRuleSyncedRef.current = rule;
-        setLogcatRuleState(rule);
-        setLogcatStats({ matched: 0, total: 0 });
-        setLogcatTagHist([]);
-        setLogcatReplaceSeq(0);
-        setLogcatFilterError("");
-        setView("logcat");
+      if (append) {
+        // 追加模式（tree 点击下载，OutputLines 在目标 === currentId 时传入）：
+        // 保留树帧与既有输出，本次运行从 seq=1 起号续接其下。
+        // 只重置 seq 队列——treeSeqRef 保留，树帧行已占 key，打回 0 会冲突。
+        resetSeqOnly(1);
+        setStatus("running");
+        setExitInfo(null);
+        // 批次运行头：一条行标记本次下载的条目数与时间，逐批可读（Q6）。
+        const count = String(effectiveParams.INNER_PATH ?? "").split("\n").filter((s) => s.trim()).length || 1;
+        setLines((prev) => [...prev, {
+          kind: "text",
+          text: t("tree.appendHeader", { count, time: new Date().toLocaleTimeString() }),
+        }]);
       } else {
-        setView("output");
+        setLines([]);
+        resetSeqState(1); // 新一轮运行：后端序号从 1 起，不用哨兵（乱序首帧仍正确挂 pending）
+        setCurrentId(id);
+        setStatus("running");
+        setExitInfo(null);
+        setSelectedPreset(null);
+        // 点火即关表单抽屉：输出属于主区视图（output / logcat），不再有「发射态」。
+        setFormSheetOpen(false);
+        if (action?.stream === "logcat") {
+          logcatBufferRef.current = [];
+          setLogcatEntries([]);
+          // 把本次运行的服务端预过滤参数带入面板规则（映射见 ruleFromParams）。
+          // 初始规则后端已从同一 params 编译，登记 synced 后防抖不再重复下发。
+          const rule = ruleFromParams(effectiveParams);
+          logcatRuleSyncedRef.current = rule;
+          setLogcatRuleState(rule);
+          setLogcatStats({ matched: 0, total: 0 });
+          setLogcatTagHist([]);
+          setLogcatReplaceSeq(0);
+          setLogcatFilterError("");
+          setView("logcat");
+        } else {
+          setView("output");
+        }
       }
     }
     // 注册持久 done 订阅：无论用户是否切走，done 回调都能正确标记该 id 结束（清 runningIds）
@@ -1111,6 +1104,10 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
       // 恰好就是「回到运行视图」的目标态，直接保留——这样点运行中的动作会回到其输出界面
       // 且停止按钮可用，而不是把 UI 打成 error 并写一行「启动失败」。
       if (String(e).includes("正在运行")) {
+        // append 分支：gate 已重置为 1，正在跑的那轮后续 seq 会卡死——以哨兵 0
+        // 重对齐回到它的实际号段（syncGateBaseline）；同时 lines 里多余的运行头
+        // 由下一次真实运行覆盖，这里不做回滚。
+        if (append) resetSeqOnly(0);
         return;
       }
       if (!background) {
@@ -1587,7 +1584,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
 
   // runWorkflow：先同步订阅事件再启动执行，确保不漏首帧。
   // background=true（grid 卡片 run 按钮）则不切视图/不订阅，仅登记徽标由 done 清理。
-  const runWorkflow = async (id: string, params: Record<string, any> = {}, background = false) => {
+  const runWorkflow = async (id: string, params: Record<string, string> = {}, background = false) => {
     const specs = workflows.find((w) => w.id === id)?.params ?? [];
     const defaults = Object.fromEntries(specs.filter((p) => p.default).map((p) => [p.id, p.default]));
     const effectiveParams = normalizeArrayParams(specs, { ...defaults, ...params }, globalConfig);
@@ -1780,14 +1777,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
   const saveGlobalConfig = async (kv: Record<string, string>) => {
     await SetGlobalConfig(kv);
     setGlobalConfig(kv);
-  };
-
-  // saveAgentConfig：Settings → Agent 保存。extra 显式置 undefined 满足生成类型的
-  // 必填形状；后端 SetAgentConfig 只取已知字段，auth.json 未知键原样保留。
-  const saveAgentConfig = async (cfg: { baseUrl: string; authKey: string; model: string }) => {
-    const next: AgentConfig = { ...cfg, extra: undefined };
-    await SetAgentConfig(next);
-    setAgentConfig(next);
   };
 
   const saveFragments = async (list: Fragment[]) => {
@@ -1986,7 +1975,7 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     isRunning: (id: string) => runningIds.has(id) || aiRunningIds.has(id) || !!aiHolders[id],
     exitInfo,
     globalConfig,
-    agentConfig,
+    agentSettings,
     varRefCounts,
     formValues,
     view,
@@ -2059,7 +2048,6 @@ export function ActionRunnerProvider({ children }: { children: ReactNode }) {
     copyOutput,
     selectPreset,
     saveGlobalConfig,
-    saveAgentConfig,
     saveFragments,
     setView,
     setFormValue,
