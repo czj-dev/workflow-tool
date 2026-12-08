@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"workflow-tool/internal/actionrun"
@@ -159,13 +160,15 @@ func (s *Service) execute(ctx context.Context, id string, la registry.LoadedActi
 	// 树点击映射值已是终值；其余参数仍以解包后的字符串为变量源展开。
 	params = expandDirectParams(ctx, params, s.builtins, literalKeys)
 	finished := false
-	// 兜底：意外退出时运行记录与调度状态都要有个交代，最后释放目标锁（见 settleRun）。
-	defer s.settleRun(ctx, sess, source, started, &finished, func() { s.running.end(id) })()
+	// 兜底：意外退出时运行记录与调度状态都要有个交代；收尾次序与只释放一次见 settleRun。
+	release := sync.OnceFunc(func() { s.running.end(id) })
+	defer s.settleRun(ctx, sess, source, started, &finished, release)()
 
 	ev := newActionEvents(s.app, id)
 	ev.Sink = sess
 	// 早退（发生在任何 output 之前）：done 不带 seq（前端直接应用），运行记录落 failed。
 	failEarly := func(err error) {
+		release()
 		ev.DoneUnordered(-1, err.Error(), 0)
 		finished = true
 		s.endRun(sess, -1, err, map[string]string{"exit_code": "-1", "success": "false"})
@@ -200,6 +203,8 @@ func (s *Service) execute(ctx context.Context, id string, la registry.LoadedActi
 	}
 	res := r.Run(ctx, params, emit)
 
+	// 运行已结束：先释放目标，再公布结束（见 settleRun）。
+	release()
 	ev.Done(res.ExitCode, errStr(res.Err), res.Duration, nil)
 	finished = true
 	s.endRun(sess, res.ExitCode, res.Err, res.Outputs)
@@ -246,8 +251,9 @@ func (s *Service) CancelAi(id string) {
 func (s *Service) executeAi(ctx context.Context, id string, lt ai.LoadedTask, params map[string]any, source *runSource, sess *runstore.Session) {
 	started := time.Now()
 	finished := false
-	// 兜底同 execute。
-	defer s.settleRun(ctx, sess, source, started, &finished, func() { s.aiRunning.end(id) })()
+	// 兜底同 execute；收尾次序与只释放一次见 settleRun。
+	release := sync.OnceFunc(func() { s.aiRunning.end(id) })
+	defer s.settleRun(ctx, sess, source, started, &finished, release)()
 
 	ev := newAiEvents(s.app, id)
 	ev.Sink = sess
@@ -262,6 +268,8 @@ func (s *Service) executeAi(ctx context.Context, id string, lt ai.LoadedTask, pa
 	if len(res.Outputs) > 0 {
 		readout = airun.Readout(res.Outputs, res.Duration)
 	}
+	// 运行已结束：先释放目标，再公布结束（见 settleRun）。
+	release()
 	ev.Done(res.ExitCode, errStr(res.Err), res.Duration, readout)
 	finished = true
 	s.endRun(sess, res.ExitCode, res.Err, res.Outputs)

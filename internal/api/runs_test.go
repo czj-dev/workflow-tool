@@ -14,6 +14,7 @@ import (
 	"workflow-tool/internal/registry"
 	"workflow-tool/internal/runstore"
 	"workflow-tool/internal/schedule"
+	"workflow-tool/internal/target"
 	"workflow-tool/internal/workflow"
 )
 
@@ -438,5 +439,71 @@ func TestRunsChangedPayloadAlwaysCarriesTheTarget(t *testing.T) {
 		} else if p["run_id"] != runID || runID == "" {
 			t.Fatalf("start and finish must name the same run: %v", payloads)
 		}
+	}
+}
+
+// 应用内运行（动作 / 工作流 / AI 任务）的收尾次序：运行一结束先释放目标，再公布结束。
+// 订阅终态的一方——前端重新开放「运行 / 续跑」、到点的调度、Agent 的 CLI——紧接着再发起
+// 同一目标，不该撞上「正在运行」：记录明明已经终结。终态的通告同步发生在执行的协程上，
+// 就在通告里再占一次目标来核对，不必靠调度碰运气。
+// 释放只生效一次：收尾全部做完后，通告时占下的那份登记与目标锁必须原样还在。
+func TestSettledRunLeavesItsTargetFreeForTheNextRun(t *testing.T) {
+	newRun := func(t *testing.T) *Service {
+		svc, _ := newRunSvc(t)
+		return svc
+	}
+	cases := []struct {
+		name   string
+		target target.Target
+		svc    func(t *testing.T) *Service
+		// run 是执行段，对标 runAction / runWorkflow / runAi 末尾那一句 go s.execute…。
+		// 这里同步调用：返回时这次运行的收尾连 defer 里的兜底都已做完。
+		run func(svc *Service, ctx context.Context, sess *runstore.Session)
+	}{
+		{"action", target.Target{Kind: target.Action, ID: "ok"}, newRun, func(svc *Service, ctx context.Context, sess *runstore.Session) {
+			svc.execute(ctx, "ok", svc.actionRegistry().Actions["ok"], svc.mergeGlobalAndParams(ctx, nil), nil, nil, nil, sess)
+		}},
+		{"workflow", target.Target{Kind: target.Workflow, ID: "loop"}, newRun, func(svc *Service, ctx context.Context, sess *runstore.Session) {
+			svc.executeWorkflow(ctx, "loop", svc.workflowRegistry().Workflows["loop"], nil, nil, sess)
+		}},
+		{"ai", target.Target{Kind: target.AI, ID: "t-ask"}, func(t *testing.T) *Service {
+			svc, _ := newAiSvc(t, "")
+			return svc
+		}, func(svc *Service, ctx context.Context, sess *runstore.Session) {
+			lt, _ := svc.aiRegistry().Get("t-ask")
+			svc.executeAi(ctx, "t-ask", lt, map[string]any{"TOPIC": "crash"}, nil, sess)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := tc.svc(t)
+			reg := svc.registryFor(tc.target.Kind)
+			var next context.Context
+			svc.emitEvent = func(name string, data any) {
+				if name != eventRunsChanged || data.(map[string]any)["status"] == runstore.StatusRunning {
+					return
+				}
+				// 通告时运行列表里它已是终态（waitRuns / allSettled 看到的是同一个事实）：
+				// 同一目标此刻必须占得到
+				if runs := svc.ListRuns(RunFilter{}).Runs; len(runs) != 1 || !allSettled(runs) {
+					t.Fatalf("终态通告时运行列表 = %+v", runs)
+				}
+				next, _ = reg.begin(tc.target.ID)
+			}
+
+			ctx, ok := reg.begin(tc.target.ID)
+			if !ok {
+				t.Fatalf("cannot reserve %s %q", tc.target.Kind, tc.target.ID)
+			}
+			tc.run(svc, ctx, svc.beginRun(tc.target.Kind, tc.target.ID, nil, nil))
+
+			if next == nil {
+				t.Fatalf("%s %q 的运行记录已落终态，目标却仍被占着", tc.target.Kind, tc.target.ID)
+			}
+			if !registered(reg, tc.target.ID) || !svc.locks.Busy(tc.target.Kind, tc.target.ID) {
+				t.Fatalf("已结束的运行清掉了同一目标上新运行的登记或目标锁")
+			}
+			reg.end(tc.target.ID)
+		})
 	}
 }
