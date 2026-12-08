@@ -2,11 +2,11 @@ package foreground
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"workflow-tool/internal/adb"
+	"workflow-tool/internal/adb/uidump"
 )
 
 // sectionWidth 是段落标题分隔线总显示宽度。
@@ -86,34 +86,6 @@ func formatWindows(ws []WindowDisplay) []string {
 	return lines
 }
 
-// shortClass 取 View class 短名：android.widget.TextView → TextView（无点原样）。
-// 无障碍树的 class 恒为全限定名（几乎都是 android.widget.* 前缀），短名足够
-// 区分且省列宽；作 kind（类型徽标）与匿名节点标签兜底。
-func shortClass(class string) string {
-	if i := strings.LastIndex(class, "."); i >= 0 {
-		return class[i+1:]
-	}
-	return class
-}
-
-var boundsRe = regexp.MustCompile(`^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$`)
-
-func parseBounds(raw string) (adb.TreeBounds, bool) {
-	m := boundsRe.FindStringSubmatch(raw)
-	if m == nil {
-		return adb.TreeBounds{}, false
-	}
-	values := make([]int, 4)
-	for i := range values {
-		value, err := strconv.Atoi(m[i+1])
-		if err != nil {
-			return adb.TreeBounds{}, false
-		}
-		values[i] = value
-	}
-	return adb.TreeBounds{Left: values[0], Top: values[1], Right: values[2], Bottom: values[3]}, true
-}
-
 func addStringProperty(properties map[string]any, key, value string) {
 	if value != "" {
 		properties[key] = value
@@ -135,7 +107,7 @@ func addBoolProperty(properties map[string]any, key string, value *bool) {
 	}
 }
 
-func uiProperties(n *UINode) map[string]any {
+func uiProperties(n *uidump.Node) map[string]any {
 	properties := make(map[string]any)
 	addStringProperty(properties, "class", n.Class)
 	addStringProperty(properties, "text", n.Text)
@@ -144,7 +116,7 @@ func uiProperties(n *UINode) map[string]any {
 	addStringProperty(properties, "package", n.Package)
 	addNumberProperty(properties, "index", n.Index)
 	addNumberProperty(properties, "drawing-order", n.DrawingOrder)
-	if bounds, ok := parseBounds(n.Bounds); ok {
+	if bounds, ok := uidump.ParseBounds(n.Bounds); ok {
 		properties["bounds"] = bounds
 	}
 	addBoolProperty(properties, "clickable", n.Clickable)
@@ -158,10 +130,10 @@ func uiProperties(n *UINode) map[string]any {
 	return properties
 }
 
-// uiTreeNode 把 UINode 转为树协议节点。properties 是通用只读属性对象，
+// uiTreeNode 把 uidump.Node 转为树协议节点。properties 是通用只读属性对象，
 // 不改变现有树行的 kind、label、detail 和 children 语义。
-func uiTreeNode(n *UINode) adb.TreeNode {
-	short := shortClass(n.Class)
+func uiTreeNode(n *uidump.Node) adb.TreeNode {
+	short := uidump.ShortClass(n.Class)
 	tn := adb.TreeNode{Kind: short, Label: short, Properties: uiProperties(n)}
 	var parts []string
 	switch {
@@ -194,7 +166,7 @@ func uiTreeNode(n *UINode) adb.TreeNode {
 // emitUITree 发射 View 树段：小节标题文本行 + 一帧树（"tree" 流，前端原地
 // 渲染可交互树块——替代原 formatTree 缩进文本树，深度折叠由前端接管）。
 // 硬护栏：总节点数超 adb.MaxTreeNodes 时深度优先截断，警告进树块 title 与 … 节点。
-func emitUITree(op *adb.OpContext, t *UITree) {
+func emitUITree(op *adb.OpContext, t *uidump.Tree) {
 	root := uiTreeNode(&t.Node)
 	total := adb.CountTreeNodes([]adb.TreeNode{root})
 	title := fmt.Sprintf("uiautomator · 共 %d 节点", total)

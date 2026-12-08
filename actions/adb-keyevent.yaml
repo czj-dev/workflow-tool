@@ -1,35 +1,41 @@
 id: adb-keyevent
 title: 模拟按键
 icon: hi:flash
-description: 模拟设备按键（input keyevent），常用键见预设
+description: 模拟设备按键（input keyevent）；填具名键（back / home / enter …）或 Android 键码数字，常用键见预设
 params:
   - id: KEYCODE
-    label: KEYCODE（数字）
+    label: 按键
     type: text
     required: true
-    default: "3"
+    default: home
+    description: 具名键（back / home / menu / enter / tab / del …，全表见动作指南的「触手」一节）或 Android 键码数字
 presets:
-  - name: HOME（3）
-    values: {KEYCODE: "3"}
-  - name: BACK（4）
-    values: {KEYCODE: "4"}
-  - name: MENU（82）
-    values: {KEYCODE: "82"}
-  - name: POWER（26）
-    values: {KEYCODE: "26"}
-  - name: 音量+（24）
-    values: {KEYCODE: "24"}
-  - name: 音量-（25）
-    values: {KEYCODE: "25"}
+  - name: HOME
+    values: { KEYCODE: home }
+  - name: BACK
+    values: { KEYCODE: back }
+  - name: MENU
+    values: { KEYCODE: menu }
+  - name: POWER
+    values: { KEYCODE: power }
+  - name: 音量+
+    values: { KEYCODE: volume_up }
+  - name: 音量-
+    values: { KEYCODE: volume_down }
   - name: 语音
     description: 语音唤醒
-    values: {KEYCODE: "231"}
+    values: { KEYCODE: voice_assist }
   - name: 播放
-    values: {KEYCODE: "126"}
+    values: { KEYCODE: media_play }
   - name: 播放/暂停
-    values: {KEYCODE: "85"}
+    values: { KEYCODE: media_play_pause }
+  - name: 回车（ENTER）
+    values: { KEYCODE: enter }
+  - name: 最近任务
+    values: { KEYCODE: app_switch }
+  - name: 通知栏
+    values: { KEYCODE: notification }
 command:
-  run: |
-    S="${ADB_SERIAL}"
-    [ -n "$S" ] && adb -s "$S" shell input keyevent "${KEYCODE}" || adb shell input keyevent "${KEYCODE}"
+  adb:
+    operation: press-key
   timeout: 30s

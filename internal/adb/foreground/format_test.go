@@ -6,7 +6,18 @@ import (
 	"testing"
 
 	"workflow-tool/internal/adb"
+	"workflow-tool/internal/adb/uidump"
 )
+
+// fixture 裁剪自真机 uiautomator dump 产物（保留属性结构，删减层数）。
+const uiTreeFixture = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="com.tinnove.aiassistant:id/root_view" class="android.widget.FrameLayout" package="com.tinnove.aiassistant" content-desc="" clickable="false" bounds="[932,180][1984,1228]">
+    <node text="" resource-id="com.tinnove.aiassistant:id/ai_cui_card_container" class="android.widget.FrameLayout" clickable="false" bounds="[932,180][1984,1228]">
+      <node text="登录" resource-id="com.example.app:id/login" class="android.widget.Button" clickable="true" bounds="[100,800][300,880]"/>
+    </node>
+  </node>
+</hierarchy>`
 
 func TestDisplayWidth(t *testing.T) {
 	if displayWidth("abc") != 3 {
@@ -71,15 +82,6 @@ func TestFormatWindows(t *testing.T) {
 	}
 }
 
-func TestShortClass(t *testing.T) {
-	if shortClass("android.widget.TextView") != "TextView" {
-		t.Fatal("qualified class")
-	}
-	if shortClass("Button") != "Button" {
-		t.Fatal("plain class")
-	}
-}
-
 func TestEmitUITreeDefaultsToExpanded(t *testing.T) {
 	var frame adb.TreeFrame
 	op := &adb.OpContext{Emit: func(stream, line string) {
@@ -89,14 +91,14 @@ func TestEmitUITreeDefaultsToExpanded(t *testing.T) {
 			}
 		}
 	}}
-	emitUITree(op, &UITree{Node: UINode{Class: "android.view.View"}})
+	emitUITree(op, &uidump.Tree{Node: uidump.Node{Class: "android.view.View"}})
 	if !frame.DefaultExpandAll || len(frame.Nodes) != 1 {
 		t.Fatalf("frame = %+v", frame)
 	}
 }
 
 func TestUITreeNodeConversion(t *testing.T) {
-	tree, err := parseUITree(uiTreeFixture)
+	tree, err := uidump.Parse(uiTreeFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestUITreeNodeConversion(t *testing.T) {
 func TestUIProperties(t *testing.T) {
 	falseValue := false
 	trueValue := true
-	n := &UINode{
+	n := &uidump.Node{
 		Class: "android.widget.Button", Text: "登录", ContentDesc: "菜单", ResourceID: "com.example:id/login",
 		Package: "com.example", Index: "0", DrawingOrder: "2", Bounds: "[1,2][30,40]",
 		Clickable: &falseValue, Enabled: &falseValue, Focusable: &trueValue, Focused: &falseValue,
@@ -152,7 +154,7 @@ func TestUIProperties(t *testing.T) {
 }
 
 func TestUIPropertiesOmitInvalidAndEmptyValues(t *testing.T) {
-	n := &UINode{Index: "bad", DrawingOrder: "", Bounds: "invalid"}
+	n := &uidump.Node{Index: "bad", DrawingOrder: "", Bounds: "invalid"}
 	properties := uiProperties(n)
 	if len(properties) != 0 {
 		t.Fatalf("properties = %#v, want empty", properties)
@@ -161,7 +163,7 @@ func TestUIPropertiesOmitInvalidAndEmptyValues(t *testing.T) {
 
 func TestUITreeNodeLabelFallbackAndProperties(t *testing.T) {
 	falseValue := false
-	n := &UINode{Class: "android.widget.ImageButton", ContentDesc: "菜单", ResourceID: "id/menu", Clickable: &falseValue, Nodes: []UINode{{Class: "android.widget.TextView", Text: "子项"}}}
+	n := &uidump.Node{Class: "android.widget.ImageButton", ContentDesc: "菜单", ResourceID: "id/menu", Clickable: &falseValue, Nodes: []uidump.Node{{Class: "android.widget.TextView", Text: "子项"}}}
 	got := uiTreeNode(n)
 	if got.Label != "菜单" {
 		t.Fatalf("label = %q, want content-desc", got.Label)
@@ -173,7 +175,7 @@ func TestUITreeNodeLabelFallbackAndProperties(t *testing.T) {
 
 func TestUITreeNodeAnonymousFallback(t *testing.T) {
 	// 无文本无 id：label 兜底 class 短名（与 kind 相同，前端不重复显示标签）
-	n := uiTreeNode(&UINode{Class: "android.widget.LinearLayout", Bounds: "[0,0][1920,96]"})
+	n := uiTreeNode(&uidump.Node{Class: "android.widget.LinearLayout", Bounds: "[0,0][1920,96]"})
 	if n.Kind != "LinearLayout" || n.Label != "LinearLayout" {
 		t.Fatalf("n = %+v", n)
 	}
@@ -184,7 +186,7 @@ func TestUITreeNodeAnonymousFallback(t *testing.T) {
 
 func TestUITreeNodeTruncatesText(t *testing.T) {
 	long := strings.Repeat("很长的文本", 20) // 120 显示列，应截到 40 + "…"
-	n := uiTreeNode(&UINode{Class: "android.widget.TextView", Text: long})
+	n := uiTreeNode(&uidump.Node{Class: "android.widget.TextView", Text: long})
 	if !strings.HasSuffix(n.Label, `…"`) {
 		t.Fatalf("truncation marker missing: %q", n.Label)
 	}

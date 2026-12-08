@@ -46,6 +46,7 @@ description: 用本项目构建出的 workflow-tool 二进制从 shell 发现、
   {"type":"error","kind":"...","message":"..."}
   ```
   - `result` 是**末行恰好一条**。action 的 `outputs` 含脚本 `##[output key=value]` 捕获 + `exit_code`/`stdout`/`stderr`/`success`；workflow 的 `outputs` 为 `null`。
+  - **adb 读屏 / 触手类 action 的 `outputs` 另带 Go 侧直接写出的结构化键**（`read-screen`、`find-elements`、`tap`、`tap-text`、`swipe`、`scroll`、`press-key`、`launch-app`、`wait-for-text`、`wait-for-app`、`wait-stable`、`scroll-until`）：`code`（结果码：`OK` / `TARGET_NOT_FOUND` / `TIMEOUT` / `ADB_ERROR` / `DEVICE_OFFLINE` / `AMBIGUOUS_TARGET` / `SCREENSHOT_FAILED` / `INVALID_PARAM`）、`message`（一行原因）、`target_x` / `target_y`（找到或点过的元素才有，是它的可见中心）、`elements`（元素摘要，单行紧凑 JSON，读过屏的才有）、失败时的 `screenshot_path`（现场截图，没留成是空串）。逐 operation 的键表见 `docs/action.md`「结果码与结构化 outputs」。
   - **workflow 结构从流里重建**：`{"stream":"step-start","line":"0"}`、`{"stream":"step-done","line":"0:0"}`（`line = "索引:退出码"`）、`step-skip` 同理；每步的 stdout 与 `##[output]` 行都在流中，按 step marker 顺序归属。
   - 完整 schema 见 `specs/agent-cli.md`。
 
@@ -64,6 +65,7 @@ description: 用本项目构建出的 workflow-tool 二进制从 shell 发现、
 ## 退出码与错误
 
 - 命令跑完：**透传**其退出码。`exit_code≠0` 是**命令失败**（可据输出重试），不是调用错误。
+- adb 读屏 / 触手类 action 的失败按结果码分档：`exit_code=2` 是参数缺失或非法（`code=INVALID_PARAM`，原样重试必然再失败）；其余非 `OK` 的结果码退出码为 1（目标没找到、超时、adb 报错，换个时间点重试可能成功）。这类 action 自己失败时也会以 `2` 退出，和调用错误的保留码撞号：`--json` 下看末行——`result` 是命令失败，`error` 才是调用错误（工作流停在这类步骤上时同理）。
 - 退出码 `2` + `{"type":"error","kind":...}`：**调用错误**（改调用方式）。`kind`：`unknown_id`、`ambiguous_id`（加 `--kind`）、`bad_params`（JSON 坏）、`validation`（值不合契约）、`no_device`（多设备未指定）、`ai_blocked`（AI 未放行）、`target_locked`（目标正被另一个运行占着）。
 - 取消/超时：`exit_code=-1`，`error` 为 `context canceled` / `context deadline exceeded`。
 

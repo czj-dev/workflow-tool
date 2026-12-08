@@ -113,6 +113,7 @@ stdout/stderr 原样打到 CLI 的 stdout/stderr，透传命令退出码。等�
 
 - 命令跑完：**透传** action/workflow 的退出码（`runner.Result.ExitCode`）。
 - CLI 级错误（未知 id / 撞名 / params 坏 / 校验失败 / AI 未放行 / 目标被占 / 无设备）：保留码 **`2`** + stderr 人读消息；`--json` 下同时发 `{"type":"error",...}`。
+- adb 读屏 / 触手类 action 的参数错误（结果码 `INVALID_PARAM`）同样以 `2` 退出，但属于**命令失败**：`--json` 下末行是 `result`（`outputs.code` 为 `INVALID_PARAM`）而非 `error`；其余非 `OK` 的结果码退出码为 `1`。
 - 取消/超时：`exit_code = -1`，`error = "context canceled"` / `"context deadline exceeded"`（对应 `runner.Result.Err` 的 `context.Canceled` / `context.DeadlineExceeded`）。
 
 Agent 据此分辨「命令失败了」（据输出可重试）与「我调错了」（改调用方式）。

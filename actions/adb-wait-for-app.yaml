@@ -1,0 +1,27 @@
+id: adb-wait-for-app
+title: 等应用到前台
+icon: hi:clock
+description: 等指定包名的应用来到前台再交回（默认最多等 20 秒，任何一块屏上的前台属于它即算）；等不到报 TIMEOUT，原因点名当时前台是哪个应用，并自动截屏留证
+params:
+  - id: PACKAGE
+    label: 包名
+    type: text
+    required: true
+    default: com.baidu.che.codriver
+  - id: TIMEOUT_S
+    label: 最多等几秒
+    type: text
+    default: "20"
+  - id: POLL_INTERVAL_S
+    label: 轮询间隔（秒）
+    type: text
+    default: "0.5"
+presets:
+  - name: 语音
+    values: { PACKAGE: com.baidu.che.codriver }
+  - name: 系统设置
+    values: { PACKAGE: com.android.settings }
+command:
+  adb:
+    operation: wait-for-app
+  timeout: 30s

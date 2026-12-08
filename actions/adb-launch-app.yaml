@@ -1,0 +1,19 @@
+id: adb-launch-app
+title: 拉起应用
+icon: hi:package
+description: 按包名把应用拉起到前台（无需知道 Activity 名）；设备上没装时失败（TARGET_NOT_FOUND）
+params:
+  - id: PACKAGE
+    label: 包名
+    type: text
+    required: true
+    default: com.baidu.che.codriver
+presets:
+  - name: 语音
+    values: { PACKAGE: com.baidu.che.codriver }
+  - name: 系统设置
+    values: { PACKAGE: com.android.settings }
+command:
+  adb:
+    operation: launch-app
+  timeout: 30s

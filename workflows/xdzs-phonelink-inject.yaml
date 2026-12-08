@@ -1,0 +1,89 @@
+id: xdzs-phonelink-inject
+title: 注入 PHONELINK 热词
+icon: hi:test
+description: "拉起测试页面 → 等应用到前台 → 进入 PHONELINK → 滚到最顶端 → 点开注入页 → 输入热词并注入 → 关闭"
+
+params:
+  - id: HOTWORD
+    label: 热词
+    type: text
+    required: true
+    default: 测试热词
+    description: 要注入的热词文本
+
+steps:
+  # 不带启动参数拉起 DebugActivity：停在调试入口页，而不是直接执行某个调试按钮
+  - id: launch
+    name: 拉起测试页面
+    action: adb-debug-activity
+    params:
+      ARGS: '[]'
+
+  # 没等应用到前台就点，点的是上一个应用的界面
+  - id: wait-app
+    name: 等应用到前台
+    action: adb-wait-for-app
+    params:
+      PACKAGE: com.baidu.che.codriver
+
+  # 按文本点击都开精确匹配（EXACT）：同一段文案会同时出现在标题和按钮上，包含匹配分不清
+  - id: open-phonelink
+    name: 点击 PHONELINK
+    action: adb-tap-text
+    params:
+      TEXT: PHONELINK
+      EXACT: "true"
+
+  # 只给 DIRECTION、不给 TARGET_TEXT 就是滚到边：列表停在半路时先回到顶端，目标才在屏上。
+  # 每滑完一次先等 WAIT_AFTER_SWIPE_MS（默认 400ms）再读屏，相邻两帧画面相同即算到边；
+  # 滑满 MAX_SWIPES 次画面仍在变 → TIMEOUT 并自动截屏留证
+  - id: scroll-top
+    name: 滚到最顶端
+    action: adb-scroll-until
+    params:
+      DIRECTION: up
+
+  - id: open-inject
+    name: 点击「注入 PHONELINK 热词」
+    action: adb-tap-text
+    params:
+      TEXT: 注入 PHONELINK 热词
+      EXACT: "true"
+
+  # 按文本找输入框不可靠（框里可能留着上次的内容），按「可输入」找
+  - id: find-input
+    name: 定位输入框
+    action: adb-find-elements
+    params:
+      EDITABLE: "true"
+
+  # 点上一步交回的中心：坐标不写死，换个分辨率也能用
+  - id: tap-input
+    name: 点击输入框
+    action: adb-tap
+    params:
+      X: "${{ steps.find-input.outputs.target_x }}"
+      Y: "${{ steps.find-input.outputs.target_y }}"
+
+  # 先清空再输入；不回车——提交交给界面上的「注入」按钮
+  - id: input-hotword
+    name: 输入热词
+    action: adb-input-text
+    params:
+      TEXT: "${HOTWORD}"
+      CLEAR_FIRST: "true"
+
+  - id: inject
+    name: 点击「注入」
+    action: adb-tap-text
+    params:
+      TEXT: 注入
+      EXACT: "true"
+
+  # 按文本点击同时认 text 与 content-desc：图标按钮没有文字，也能按它的描述点
+  - id: close
+    name: 点击 X 关闭
+    action: adb-tap-text
+    params:
+      TEXT: X
+      EXACT: "true"

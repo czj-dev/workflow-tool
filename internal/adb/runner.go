@@ -17,9 +17,10 @@ type deviceResolver interface {
 	IsReady(ctx context.Context, serial string) bool
 }
 
-// builtinResolver 是 ADB_SERIAL 内置变量兜底所需的最小能力
-// （*builtinvars.Registry 实现；单独定义方便测试用 stub，避免本包依赖具体类型细节）。
-type builtinResolver interface {
+// BuiltinResolver 是内置变量解析所需的最小能力（*builtinvars.Registry 实现；
+// 单独定义方便测试用 stub，避免本包依赖具体类型细节）。既供 ADBRunner 解析
+// ADB_SERIAL 兜底，也经 OpContext.Builtin 交给 handler 使用。
+type BuiltinResolver interface {
 	Resolve(ctx context.Context, name string) (string, bool)
 }
 
@@ -35,16 +36,16 @@ type ADBRunner struct {
 	// Control 运行期控制通道（透传给 OpContext.Control；logcat-stream 过滤更新用）。可空。
 	Control chan any
 	// Builtins 内置变量兜底（ADB_SERIAL），nil 时跳过该层，行为与改动前一致。
-	Builtins builtinResolver
+	Builtins BuiltinResolver
 }
 
 // Run 实现 runner.Runner。
 func (r *ADBRunner) Run(ctx context.Context, params map[string]any, emit runner.EmitFunc) runner.Result {
 	start := time.Now()
 
-	handler, ok := lookupHandler(r.Operation)
+	handler, ok := LookupOperation(r.Operation)
 	if !ok {
-		return failResult(start, emit, fmt.Sprintf("未知 adb operation: %s", r.Operation))
+		return failResult(start, emit, CodeInvalidParam, fmt.Sprintf("未知 adb operation: %s", r.Operation))
 	}
 
 	// 解析 serial：优先 params 里的 ${ADB_SERIAL}（config.yaml 显式覆盖时经此路径），
@@ -57,7 +58,7 @@ func (r *ADBRunner) Run(ctx context.Context, params map[string]any, emit runner.
 	// 退出，而是打印 "- waiting for device -" 挂到 timeout（logcat 类动作 24h），
 	// 界面上只剩一个停不下来的「运行中」。
 	if serial == "" {
-		return failResult(start, emit, "未检测到可用的 adb 设备：请连接设备（adb devices 显示为 device 状态）后重试")
+		return failResult(start, emit, CodeDeviceOffline, "未检测到可用的 adb 设备：请连接设备（adb devices 显示为 device 状态）后重试")
 	}
 
 	// 解析二进制路径：调用方注入的 ResolvePaths 是唯一实现（config 覆盖 -> PATH -> 常见路径）。
@@ -68,36 +69,43 @@ func (r *ADBRunner) Run(ctx context.Context, params map[string]any, emit runner.
 
 	op := &OpContext{
 		Ctx: ctx, Operation: r.Operation, Serial: serial, Params: params,
-		Emit: emit, Timeout: r.Timeout, Control: r.Control,
+		Emit: emit, Timeout: r.Timeout, Control: r.Control, Builtin: r.Builtins,
 		adbPath: paths.Adb, fastbootPath: paths.Fastboot, scrcpyPath: paths.Scrcpy,
 	}
 
 	res := handler(op)
 	exitCode := res.ExitCode
 	success := exitCode == 0 && res.Err == nil
+	outputs := reservedOutputs(exitCode, success)
+	// handler 的结构化产物并入 step outputs；保留键以 runner 为准。
+	for k, v := range res.Outputs {
+		if _, taken := outputs[k]; !taken {
+			outputs[k] = v
+		}
+	}
 	return runner.Result{
 		ExitCode: exitCode,
 		Err:      res.Err,
 		Duration: time.Since(start),
 		Stdout:   res.Stdout,
 		Stderr:   res.Stderr,
-		Outputs: map[string]string{
-			"exit_code": fmt.Sprint(exitCode),
-			"success":   fmt.Sprint(success),
-		},
+		Outputs:  outputs,
 	}
 }
 
 // failResult 构造「还没进 handler 就失败」的结果（未知 operation / 无可用设备）：
-// emit 一行 stderr 让用户看到原因，并按失败语义填 outputs。
-func failResult(start time.Time, emit runner.EmitFunc, msg string) runner.Result {
+// emit 一行 stderr 让用户看到原因，并按失败语义填 outputs（含结果码 code）。
+// 退出码沿用既有的 -1。
+func failResult(start time.Time, emit runner.EmitFunc, code, msg string) runner.Result {
 	if emit != nil {
 		emit("stderr", msg)
 	}
 	return runner.Result{
 		ExitCode: -1, Err: fmt.Errorf("%s", msg), Duration: time.Since(start),
-		Stderr:  msg,
-		Outputs: map[string]string{"exit_code": "-1", "success": "false"},
+		Stderr: msg,
+		Outputs: map[string]string{
+			"exit_code": "-1", "success": "false", "code": code, "message": msg,
+		},
 	}
 }
 
@@ -115,7 +123,7 @@ func strParam(params map[string]any, key string) string {
 // 3. dev.ResolveActive（重新选首个 ready 设备），避免 adb -s <失效serial> 无限 waiting；
 // 4. 全部落空则保留 paramSerial 原值（可能为空，交给下游 adb 自行报错）。
 // dev 为 nil（测试/无设备服务）时跳过第 1/3 步；builtins 为 nil 时跳过第 2 步。
-func resolveSerial(ctx context.Context, dev deviceResolver, builtins builtinResolver, paramSerial string) string {
+func resolveSerial(ctx context.Context, dev deviceResolver, builtins BuiltinResolver, paramSerial string) string {
 	if paramSerial != "" && dev != nil && dev.IsReady(ctx, paramSerial) {
 		return paramSerial
 	}

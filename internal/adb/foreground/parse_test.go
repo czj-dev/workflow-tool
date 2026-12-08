@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"workflow-tool/internal/adb"
+	"workflow-tool/internal/adb/uidump"
 	"workflow-tool/internal/adbcore"
 )
 
@@ -40,6 +41,29 @@ func TestParseTopActivity(t *testing.T) {
 func TestParseTopActivityNoMatch(t *testing.T) {
 	if _, ok := parseTopActivity("no such line here"); ok {
 		t.Fatal("expected no match")
+	}
+}
+
+// 多屏车机：每块 display 各有一个 topResumedActivity（Display #N 分段），要全部
+// 返回——wait-for-app 关心的是「任意一块屏的前台包名」，不能只认第一个。
+func TestParseTopActivitiesAllDisplays(t *testing.T) {
+	dump := `  Display #8 (activities from the recents)
+    topResumedActivity=ActivityRecord{868ec37 u0 com.tinnove.launcher/.WallpaperActivity t271}
+  Display #0 (activities from the recents)
+    topResumedActivity=ActivityRecord{c49d49a u0 com.baidu.che.codriver/.ui.DebugActivity t304}
+`
+	got := ParseTopActivities(dump)
+	if len(got) != 2 {
+		t.Fatalf("activities = %+v", got)
+	}
+	if got[0].Package != "com.tinnove.launcher" || got[0].TaskID != "271" {
+		t.Fatalf("activities[0] = %+v", got[0])
+	}
+	if got[1].Component != "com.baidu.che.codriver/.ui.DebugActivity" || got[1].ShortName != "ui.DebugActivity" || got[1].TaskID != "304" {
+		t.Fatalf("activities[1] = %+v", got[1])
+	}
+	if len(ParseTopActivities("nothing here")) != 0 {
+		t.Fatal("no match should give an empty list")
 	}
 }
 
@@ -117,78 +141,6 @@ func TestParseWindowDisplaysEmpty(t *testing.T) {
 	}
 }
 
-// fixture 裁剪自真机 uiautomator dump 产物（保留属性结构，删减层数）。
-const uiTreeFixture = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
-<hierarchy rotation="0">
-  <node index="0" text="" resource-id="com.tinnove.aiassistant:id/root_view" class="android.widget.FrameLayout" package="com.tinnove.aiassistant" content-desc="" clickable="false" bounds="[932,180][1984,1228]">
-    <node text="" resource-id="com.tinnove.aiassistant:id/ai_cui_card_container" class="android.widget.FrameLayout" clickable="false" bounds="[932,180][1984,1228]">
-      <node text="登录" resource-id="com.example.app:id/login" class="android.widget.Button" clickable="true" bounds="[100,800][300,880]"/>
-    </node>
-  </node>
-</hierarchy>`
-
-func TestParseUITree(t *testing.T) {
-	tree, err := parseUITree(uiTreeFixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := tree.Node
-	if root.Class != "android.widget.FrameLayout" || root.ResourceID != "com.tinnove.aiassistant:id/root_view" {
-		t.Fatalf("root = %+v", root)
-	}
-	if root.Bounds != "[932,180][1984,1228]" {
-		t.Fatalf("bounds = %q", root.Bounds)
-	}
-	if len(root.Nodes) != 1 || len(root.Nodes[0].Nodes) != 1 {
-		t.Fatalf("unexpected nesting: %+v", root)
-	}
-	btn := root.Nodes[0].Nodes[0]
-	if btn.Text != "登录" || btn.Clickable == nil || !*btn.Clickable || btn.Class != "android.widget.Button" {
-		t.Fatalf("button = %+v", btn)
-	}
-	if tree.Rotation != "0" {
-		t.Fatalf("rotation = %q", tree.Rotation)
-	}
-}
-
-func TestParseUITreeAttributes(t *testing.T) {
-	data := `<hierarchy><node index="0" class="android.widget.Button" package="com.example" content-desc="菜单" drawing-order="2" clickable="false" enabled="false" focusable="true" focused="false" selected="true" checked="false" scrollable="true" visible-to-user="false" bounds="[1,2][30,40]"/></hierarchy>`
-	tree, err := parseUITree(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := tree.Node
-	if n.Index != "0" || n.Package != "com.example" || n.ContentDesc != "菜单" || n.DrawingOrder != "2" {
-		t.Fatalf("string attributes = %+v", n)
-	}
-	for name, got := range map[string]*bool{
-		"clickable":       n.Clickable,
-		"enabled":         n.Enabled,
-		"focusable":       n.Focusable,
-		"focused":         n.Focused,
-		"selected":        n.Selected,
-		"checked":         n.Checked,
-		"scrollable":      n.Scrollable,
-		"visible-to-user": n.VisibleToUser,
-	} {
-		if got == nil {
-			t.Fatalf("%s missing", name)
-		}
-	}
-	if *n.Clickable || *n.Enabled || !*n.Focusable || *n.Focused || !*n.Selected || *n.Checked || !*n.Scrollable || *n.VisibleToUser {
-		t.Fatalf("boolean attributes = %+v", n)
-	}
-}
-
-func TestParseUITreeInvalid(t *testing.T) {
-	if _, err := parseUITree("not xml at all"); err == nil {
-		t.Fatal("expected error for invalid xml")
-	}
-	if _, err := parseUITree("<?xml version='1.0'?><other/>"); err == nil {
-		t.Fatal("expected error for missing hierarchy root") // xml: 期望 hierarchy 元素
-	}
-}
-
 // TestLiveForegroundParse 真机验证（默认 skip）：设 FOREGROUND_LIVE_SERIAL（可选
 // FOREGROUND_LIVE_ADB 覆盖 adb 路径）后运行，直接跑三条真实命令并走完整
 // 解析+排版链路。OpContext 未导出字段无法在域包外构造，故绕过 handler、
@@ -233,9 +185,10 @@ func TestLiveForegroundParse(t *testing.T) {
 		t.Error("live: no window displays parsed")
 	}
 
-	run("shell", "uiautomator", "dump", uiDumpPath) // 失败时 run 内部 Fatalf
-	xmlData := run("shell", "cat", uiDumpPath)
-	if tree, err := parseUITree(xmlData); err != nil {
+	run("shell", "rm", "-f", uidump.Path)
+	run("shell", "uiautomator", "dump", uidump.Path) // 失败时 run 内部 Fatalf
+	xmlData := run("shell", "cat", uidump.Path)
+	if tree, err := uidump.Parse(xmlData); err != nil {
 		t.Errorf("live: parse xml: %v", err)
 	} else {
 		// 树帧形态：打印协议行（前端渲染同款 JSON），确认全量转换不 panic

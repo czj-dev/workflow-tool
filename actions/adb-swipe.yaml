@@ -1,0 +1,42 @@
+id: adb-swipe
+title: 滑动
+icon: hi:workflow
+description: 从一个坐标滑到另一个坐标（input swipe）；预设按 1920×1080 屏幕给出，其他分辨率改坐标
+params:
+  - id: X1
+    label: 起点 X
+    type: text
+    required: true
+  - id: Y1
+    label: 起点 Y
+    type: text
+    required: true
+  - id: X2
+    label: 终点 X
+    type: text
+    required: true
+  - id: Y2
+    label: 终点 Y
+    type: text
+    required: true
+  - id: DURATION_MS
+    label: 滑动时长（毫秒）
+    type: text
+    default: "300"
+  - id: WAIT_AFTER_MS
+    label: 滑完再等（毫秒）
+    type: text
+    description: 默认 0；给界面安定留出余量，后续步骤读到的才是滑完的画面
+presets:
+  - name: 手指上滑半屏（看下面的内容）
+    values: { X1: "960", Y1: "810", X2: "960", Y2: "270" }
+  - name: 手指下滑半屏（回到上面）
+    values: { X1: "960", Y1: "270", X2: "960", Y2: "810" }
+  - name: 手指左滑半屏
+    values: { X1: "1440", Y1: "540", X2: "480", Y2: "540" }
+  - name: 手指右滑半屏
+    values: { X1: "480", Y1: "540", X2: "1440", Y2: "540" }
+command:
+  adb:
+    operation: swipe
+  timeout: 30s

@@ -29,14 +29,18 @@ const installHint = "自动安装 ADBKeyboard 失败，可手动执行：adb ins
 // runViaKeyboard 走 ADBKeyboard 输入法：检测安装 → 记录当前 IME →
 // enable+set ADBKeyboard → am broadcast ADB_INPUT_B64（base64 规避空格/引号/$/非 ASCII 的
 // shell 转义）→ 默认恢复原 IME（KEEP_IME=true 时保留 ADBKeyboard，便于连续输入）。
+// clearFirst 时在输入之前先广播 ADB_CLEAR_TEXT 清空焦点文本框。
 // 相比旧剪贴板桥（cmd clipboard set + keyevent 279 粘贴），不受 Android 10+ 后台剪贴板
 // 写入限制影响，车机/手机通用。
-func runViaKeyboard(op *adb.OpContext, text string) adb.OpResult {
+//
+// unavailable 表示输入法根本没启用起来（安装 / ime enable / ime set 失败）：纯 ASCII 文本
+// 这时还有「按键清空 + input text」这条路可退，由调用方决定；输入之后的失败不算。
+func runViaKeyboard(op *adb.OpContext, text string, clearFirst bool) (adb.OpResult, bool) {
 	op.EmitStdout("路径: ADBKeyboard 输入法广播（含非 ASCII）")
 
 	// 1. 检测 ADBKeyboard，未安装则自动安装内嵌 APK
 	if fail := ensureKeyboardInstalled(op); fail != nil {
-		return *fail
+		return *fail, true
 	}
 
 	// 2. 记录当前 IME 以便输入后恢复
@@ -47,20 +51,28 @@ func runViaKeyboard(op *adb.OpContext, text string) adb.OpResult {
 
 	// 3. 启用并切换到 ADBKeyboard
 	if _, fail := runOrFail(op, "input-text", "启用 ADBKeyboard 失败", op.Adb("shell", "ime", "enable", adbKeyboardIME), false); fail != nil {
-		return *fail
+		return *fail, true
 	}
 	if _, fail := runOrFail(op, "input-text", "切换到 ADBKeyboard 失败", op.Adb("shell", "ime", "set", adbKeyboardIME), false); fail != nil {
-		return *fail
+		return *fail, true
 	}
 	sleepCtx(op, imeSettleDelay)
 
-	// 4. base64 广播文本
-	b64 := base64.StdEncoding.EncodeToString([]byte(text))
-	if _, fail := runOrFail(op, "input-text", "广播输入文本失败", op.Adb("shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64), false); fail != nil {
-		return *fail
+	// 4. CLEAR_FIRST：先清空焦点文本框里已有的内容
+	if clearFirst {
+		if _, fail := runOrFail(op, "input-text", "清空焦点文本失败", op.Adb("shell", "am", "broadcast", "-a", "ADB_CLEAR_TEXT"), false); fail != nil {
+			return *fail, false
+		}
+		op.EmitStdout("已清空焦点文本（ADB_CLEAR_TEXT）")
 	}
 
-	// 5. 默认恢复原 IME（避免设备停留在 ADBKeyboard 导致原软键盘不可用）
+	// 5. base64 广播文本
+	b64 := base64.StdEncoding.EncodeToString([]byte(text))
+	if _, fail := runOrFail(op, "input-text", "广播输入文本失败", op.Adb("shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64), false); fail != nil {
+		return *fail, false
+	}
+
+	// 6. 默认恢复原 IME（避免设备停留在 ADBKeyboard 导致原软键盘不可用）
 	if !op.ParamBool("KEEP_IME") && prevIME != "" && prevIME != adbKeyboardIME {
 		sleepCtx(op, commitDelay)
 		if _, fail := runOrFail(op, "input-text", "恢复原输入法失败", op.Adb("shell", "ime", "set", prevIME), false); fail != nil {
@@ -68,7 +80,7 @@ func runViaKeyboard(op *adb.OpContext, text string) adb.OpResult {
 		}
 	}
 	op.EmitStdout("已通过 ADBKeyboard 输入")
-	return adb.OpResult{ExitCode: 0, Stdout: "已通过 ADBKeyboard 输入"}
+	return adb.OpResult{ExitCode: 0, Stdout: "已通过 ADBKeyboard 输入"}, false
 }
 
 // sleepCtx 是可被 ctx 取消的等待。

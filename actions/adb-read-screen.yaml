@@ -1,0 +1,43 @@
+id: adb-read-screen
+title: 读屏
+icon: hi:text
+description: 读取当前屏幕的可感知元素（uiautomator dump 去噪拍平：文本、类型、坐标、可点/可输/可滚），渲染成可搜索的元素树；点叶子复制该元素的可见中心坐标
+params:
+  - id: VIEWPORT_ONLY
+    label: 只看完整落在屏幕内的元素
+    type: bool
+    default: "false"
+    description: 默认保留部分露出屏幕的元素（坐标裁剪到屏幕内）
+  - id: INTERACTIVE_ONLY
+    label: 只看可交互元素
+    type: bool
+    default: "false"
+    description: 只保留可点击 / 可输入 / 可滚动的元素
+  - id: SCREENSHOT
+    label: 同时截屏留档
+    type: bool
+    default: "false"
+    description: 截图路径写进输出 screenshot_path；纯色图（受保护页面 / 熄屏）不留，读屏照常成功，原因在输出 message 里注明
+  - id: OUTPUT_PATH
+    label: 截图保存路径（含文件名 .png）
+    type: path
+    description: 仅在打开「同时截屏留档」时生效；留空存到全局配置 OUTPUT_DIR 下（没有则落系统临时目录），文件名 screenshot-<时间戳>.png
+presets:
+  - name: 全部元素
+    description: 屏幕上所有可感知元素
+    values: { VIEWPORT_ONLY: "false", INTERACTIVE_ONLY: "false" }
+  - name: 仅可交互
+    description: 只看可点击 / 可输入 / 可滚动的元素
+    values: { INTERACTIVE_ONLY: "true" }
+  - name: 屏幕内可交互
+    description: 完整落在屏幕内的可交互元素
+    values: { VIEWPORT_ONLY: "true", INTERACTIVE_ONLY: "true" }
+  - name: 读屏并截图
+    description: 同时截屏留档，路径见输出 screenshot_path
+    values: { SCREENSHOT: "true" }
+hmi:
+  tree: {}
+command:
+  adb:
+    operation: read-screen
+  timeout: 30s
