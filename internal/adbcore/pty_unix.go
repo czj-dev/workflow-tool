@@ -96,8 +96,7 @@ func runStreamingPTY(ctx context.Context, req StreamingRequest) (result *ExecRes
 
 	select {
 	case <-ctx.Done():
-		killGroup(cmd)
-		<-waitCh
+		cancelKill(cmd, waitCh)
 		return nil, ctx.Err(), true
 	case werr := <-waitCh:
 		exitCode := 0
