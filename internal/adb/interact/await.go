@@ -66,7 +66,7 @@ func awaitStable(op *adb.OpContext, c clock, src source, timeout, quiet, interva
 			if res.quiet >= quiet {
 				return outcome{Done: true}
 			}
-			return outcome{Progress: fmt.Sprintf("等待界面稳定：画面已连续 %s 未变（要满 %s）", secs(res.quiet), secs(quiet))}
+			return outcome{Progress: fmt.Sprintf("等待界面稳定：画面已连续 %s 未变（要满 %s）", held(res.quiet), secs(quiet))}
 		},
 		func(tr trace) outcome {
 			read := tr.Rounds - tr.Failures
@@ -77,7 +77,7 @@ func awaitStable(op *adb.OpContext, c clock, src source, timeout, quiet, interva
 			case res.empty == read:
 				why = "屏幕上一直没有可感知的元素（空树不算稳定）"
 			case run >= 2:
-				why = fmt.Sprintf("画面到点前只静止了 %s，没满 %s", secs(c.now().Sub(since)), secs(quiet))
+				why = fmt.Sprintf("画面到点前只静止了 %s，没满 %s", held(c.now().Sub(since)), secs(quiet))
 			}
 			res.fail = &outcome{Done: true, Code: adb.CodeTimeout, Message: fmt.Sprintf(
 				"等待界面稳定超时（时限 %s，共 %d 轮读屏）：%s", secs(timeout), tr.Rounds, why)}

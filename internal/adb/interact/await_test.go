@@ -213,6 +213,53 @@ func TestAwaitStableCutRoundIsNotAChange(t *testing.T) {
 	}
 }
 
+// 实测的静止时长截到 0.1s 再印：真机上一轮读屏带纳秒余数，原样印是「画面已连续
+// 2.709092166s 未变」这样的噪声。
+func TestAwaitStablePrintsMeasuredQuietToTenthOfSecond(t *testing.T) {
+	op, c, progress := newLoop(t)
+	still := frame(el("el_01", "设置", 1740, 110))
+	// 每轮读屏耗 2.209s 零 92166ns：第 2 轮交卷时画面已静止 2.709092166s，差一点没满 2.8s
+	reads := func(*adb.OpContext) (screen.Snapshot, error) {
+		c.now = c.now.Add(2209*time.Millisecond + 92166*time.Nanosecond)
+		return still.snap, nil
+	}
+
+	res, err := awaitStable(op, c.clock(), reads, 10*time.Second, 2800*time.Millisecond, stableInterval)
+	if err != nil || res.fail != nil || res.rounds != 3 {
+		t.Fatalf("err=%v fail=%+v rounds=%d, want 3", err, res.fail, res.rounds)
+	}
+	if want := "等待界面稳定：画面已连续 2.7s 未变（要满 2.8s）"; len(*progress) != 2 || (*progress)[1] != want {
+		t.Errorf("progress = %q, want %q", *progress, want)
+	}
+	// 结果里带的仍是实测值，怎么印留给 handler
+	if want := 5418*time.Millisecond + 184332*time.Nanosecond; res.quiet != want {
+		t.Errorf("quiet = %v, want the measured %v", res.quiet, want)
+	}
+}
+
+// 只舍不入：画面静止了 2.790092166s，差一点没满 2.8s——四舍五入会印成「只静止了 2.8s，没满
+// 2.8s」，自相矛盾。
+func TestAwaitStableDoesNotRoundQuietUpToRequirement(t *testing.T) {
+	op, c, _ := newLoop(t)
+	still := frame(el("el_01", "设置", 1740, 110))
+	read := 2290*time.Millisecond + 92166*time.Nanosecond
+	reads := func(*adb.OpContext) (screen.Snapshot, error) {
+		c.now = c.now.Add(read)
+		return still.snap, nil
+	}
+
+	// 时限刚好够读完第 2 轮：到点原因说画面静止了多久、差多少
+	res, err := awaitStable(op, c.clock(), reads, 2*read+stableInterval, 2800*time.Millisecond, stableInterval)
+	if err != nil || res.fail == nil || res.fail.Code != adb.CodeTimeout {
+		t.Fatalf("err=%v fail=%+v", err, res.fail)
+	}
+	for _, want := range []string{"只静止了 2.7s", "没满 2.8s"} {
+		if !strings.Contains(res.fail.Message, want) {
+			t.Errorf("message %q should mention %q", res.fail.Message, want)
+		}
+	}
+}
+
 // 一轮都没读成：不是「等了很久没稳定」，是读屏本身坏了 → ADB_ERROR。
 func TestAwaitStableAllReadsFailedIsADBError(t *testing.T) {
 	op, c, _ := newLoop(t)

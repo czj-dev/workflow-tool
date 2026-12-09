@@ -139,3 +139,9 @@ func poll[T any](op *adb.OpContext, c clock, src func(*adb.OpContext) (T, error)
 func secs(d time.Duration) string {
 	return fmt.Sprintf("%gs", d.Seconds())
 }
+
+// held 是实测出来的静止时长，截到 0.1s 再印（2.709092166s → 2.7s）：实测值带纳秒余数，原样印是
+// 噪声。只舍不入——「只静止了 2.79s，没满 2.8s」四舍五入会印成「2.8s … 没满 2.8s」，自相矛盾。
+func held(d time.Duration) string {
+	return secs(d / (100 * time.Millisecond) * (100 * time.Millisecond))
+}

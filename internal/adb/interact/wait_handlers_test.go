@@ -2,6 +2,7 @@ package interact
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -266,6 +267,48 @@ func TestWaitStableReturnsOnceScreenHoldsStill(t *testing.T) {
 		t.Errorf("elements = %q, want the frame it settled on", out.Result.Outputs["elements"])
 	}
 	wantStdout(t, out, "界面已稳定")
+	// 实测的静止时长只印到 0.1s：进度行与成功行一个写法
+	wantQuietTenth(t, out.Result.Outputs["message"])
+	for _, line := range out.Progress {
+		if strings.Contains(line, "画面已连续") {
+			wantQuietTenth(t, line)
+		}
+	}
+}
+
+// quietSpan 抠出一行里印出来的实测静止时长（「画面已连续 2.7s」「画面连续 2.7s」「只静止了
+// 2.7s」）；quietTenth 是它该有的样子：只到 0.1s。真机上一轮读屏带纳秒余数，原样印是「画面连续
+// 2.709092166s 未变」这样的噪声。配置进去的时限、静默期不是实测值，照原样印。
+var (
+	quietSpan  = regexp.MustCompile(`(?:画面已连续|画面连续|只静止了) [0-9.]+s`)
+	quietTenth = regexp.MustCompile(`^(?:画面已连续|画面连续|只静止了) [0-9]+(\.[0-9])?s$`)
+)
+
+// wantQuietTenth 断言 line 里的实测静止时长只印到 0.1s。
+func wantQuietTenth(t *testing.T, line string) {
+	t.Helper()
+	span := quietSpan.FindString(line)
+	if span == "" {
+		t.Errorf("%q 里没有实测静止时长", line)
+		return
+	}
+	if !quietTenth.MatchString(span) {
+		t.Errorf("实测静止时长只印到 0.1s：%q", line)
+	}
+}
+
+// 静默期比时限还长：到点原因说画面静止了多久、差多少；实测时长同样只印到 0.1s。
+func TestWaitStableTimesOutBeforeQuietPeriodElapses(t *testing.T) {
+	out := adbtest.Run(t, "wait-stable", fakeDevice(t, adbtest.DumpsXML(adbtest.DumpFixture)...),
+		map[string]any{"TIMEOUT_S": "1.5", "QUIET_MS": "10000", "POLL_INTERVAL_S": "0.1"})
+	wantCode(t, out, adb.CodeTimeout)
+	for _, want := range []string{"只静止了 ", "，没满 10s"} {
+		if !strings.Contains(out.Result.Outputs["message"], want) {
+			t.Fatalf("message %q should mention %q", out.Result.Outputs["message"], want)
+		}
+	}
+	wantQuietTenth(t, out.Result.Outputs["message"])
+	wantGestures(t)
 }
 
 func TestWaitStableNeverSettlesOnEmptyScreen(t *testing.T) {

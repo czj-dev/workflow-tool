@@ -216,7 +216,7 @@ func handleWaitStable(op *adb.OpContext) adb.OpResult {
 	}
 	els, _ := screen.Limit(res.frame.Elements)
 	return okResult(op, fmt.Sprintf("界面已稳定：画面连续 %s 未变（要求 %dms），共 %d 轮读屏，%d 个元素",
-		secs(res.quiet), quietMS, res.rounds, len(res.frame.Elements)),
+		held(res.quiet), quietMS, res.rounds, len(res.frame.Elements)),
 		map[string]string{"elements": screen.MarshalElements(els)})
 }
 
