@@ -16,15 +16,15 @@ import (
 // 要真能驱动 handler（先例：screen 包的 cards_test）。
 
 // injectScreen 是「注入 PHONELINK 热词」页面的样子：示例工作流要点的几样东西都在，
-// 「PHONELINK」既是标题又出现在「注入 PHONELINK 热词」里（包含匹配会命中两个）。
+// 「PHONELINK」既是标题又出现在「注入 PHONELINK 热词」里（包含匹配会命中两个）；按钮文案
+// 按真机抄，后面带着一句说明。
 const injectScreen = `<hierarchy rotation="0">
   <node index="0" class="android.widget.FrameLayout" package="com.baidu.che.codriver" resource-id="com.baidu.che.codriver:id/root" bounds="[0,0][1920,1080]">
     <node index="0" class="android.widget.LinearLayout" bounds="[0,0][1920,1080]">
       <node index="0" class="android.widget.TextView" text="PHONELINK" resource-id="com.baidu.che.codriver:id/title" bounds="[40,60][400,160]"/>
-      <node index="1" class="android.widget.Button" text="注入 PHONELINK 热词" resource-id="com.baidu.che.codriver:id/inject_hotword" clickable="true" bounds="[1560,60][1880,160]"/>
+      <node index="1" class="android.widget.Button" text="注入 PHONELINK 热词（APP.OPEN 改写判定）" resource-id="com.baidu.che.codriver:id/inject_hotword" clickable="true" bounds="[1560,60][1880,160]"/>
       <node index="2" class="android.widget.EditText" resource-id="com.baidu.che.codriver:id/hotword" focusable="true" bounds="[40,200][1520,300]"/>
       <node index="3" class="android.widget.Button" text="注入" resource-id="com.baidu.che.codriver:id/inject" clickable="true" bounds="[1560,200][1880,300]"/>
-      <node index="4" class="android.widget.ImageButton" content-desc="X" resource-id="com.baidu.che.codriver:id/close" clickable="true" bounds="[1840,0][1920,80]"/>
     </node>
   </node>
 </hierarchy>`
@@ -163,7 +163,7 @@ func wantWait(t *testing.T, out adbtest.Output) {
 }
 
 func TestTapCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-tap")
+	la := adbtest.LoadCard(t, "ui-android-tap")
 	script := fakeDevice(t)
 	checkPresets(t, la, "tap", script, map[string]string{
 		"点屏幕中心（1920×1080）": "input tap 960 540",
@@ -178,8 +178,9 @@ func TestTapCard(t *testing.T) {
 }
 
 func TestTapTextCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-tap-text")
-	// 「PHONELINK」不精确匹配会同时命中标题与「注入 PHONELINK 热词」，所以预设都开了精确匹配
+	la := adbtest.LoadCard(t, "ui-android-tap-text")
+	// 「PHONELINK」不精确匹配会同时命中标题与「注入 PHONELINK 热词（…）」，所以这个预设开了精确
+	// 匹配；「注入 PHONELINK 热词」预设不能开——真机按钮文案后面还带着一句说明，得按包含匹配
 	checkPresets(t, la, "tap-text", fakeDevice(t, adbtest.DumpsXML(injectScreen)...), map[string]string{
 		"PHONELINK":       "input tap 220 110",
 		"注入 PHONELINK 热词": "input tap 1720 110",
@@ -199,7 +200,7 @@ func TestTapTextCard(t *testing.T) {
 }
 
 func TestSwipeCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-swipe")
+	la := adbtest.LoadCard(t, "ui-android-swipe")
 	script := fakeDevice(t)
 	checkPresets(t, la, "swipe", script, map[string]string{
 		"手指上滑半屏（看下面的内容）": "input swipe 960 810 960 270 300",
@@ -219,7 +220,7 @@ func TestSwipeCard(t *testing.T) {
 }
 
 func TestScrollCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-scroll")
+	la := adbtest.LoadCard(t, "ui-android-scroll")
 	script := fakeDevice(t, adbtest.DumpsXML(adbtest.DumpFixture)...)
 	checkPresets(t, la, "scroll", script, map[string]string{
 		"向下翻半屏": "input swipe 960 810 960 270 300",
@@ -276,7 +277,7 @@ func TestKeyeventCard(t *testing.T) {
 }
 
 func TestLaunchAppCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-launch-app")
+	la := adbtest.LoadCard(t, "ui-android-launch-app")
 	script := fakeDevice(t, installed()...)
 	launch := func(pkg string) string {
 		return "pm path " + pkg + "\nmonkey -p " + pkg + " -c android.intent.category.LAUNCHER 1"
@@ -299,7 +300,7 @@ func TestLaunchAppCard(t *testing.T) {
 // ---------- 等待 / 滚动查找
 
 func TestWaitForTextCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-wait-for-text")
+	la := adbtest.LoadCard(t, "ui-android-wait-for-text")
 	inject := fakeDevice(t, adbtest.DumpsXML(injectScreen)...)
 	checkPresets(t, la, "wait-for-text", inject, map[string]string{
 		"注入 PHONELINK 热词": "",
@@ -318,7 +319,7 @@ func TestWaitForTextCard(t *testing.T) {
 }
 
 func TestWaitForAppCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-wait-for-app")
+	la := adbtest.LoadCard(t, "ui-android-wait-for-app")
 	// 三块屏各有一个应用在前台：两个预设的包都在，第三个留给 PACKAGE 的用例
 	script := fakeDevice(t, activitySteps(activityDump(
 		"com.baidu.che.codriver/.DebugActivity", "com.android.settings/.Settings", "com.example.app/.Main"))...)
@@ -337,7 +338,7 @@ func TestWaitForAppCard(t *testing.T) {
 }
 
 func TestWaitStableCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-wait-stable")
+	la := adbtest.LoadCard(t, "ui-android-wait-stable")
 	still := fakeDevice(t, adbtest.DumpsXML(adbtest.DumpFixture)...)
 
 	// 表单默认值直接运行：静止画面读到第二帧、满 800ms 静默即稳定
@@ -362,7 +363,7 @@ func TestWaitStableCard(t *testing.T) {
 }
 
 func TestScrollUntilCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-scroll-until")
+	la := adbtest.LoadCard(t, "ui-android-scroll-until")
 	// 目标在第二屏：读 → 滑 → 读到目标即停；不给目标是找边，再滑一次、画面没变即到边
 	script := fakeDevice(t, screenSteps(pageOne, pageThree, pageThree)...)
 	up := "input swipe 960 270 960 810 300"

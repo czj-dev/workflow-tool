@@ -1,4 +1,4 @@
-id: adb-swipe
+id: ui-android-swipe
 title: 滑动
 icon: hi:workflow
 description: 从一个坐标滑到另一个坐标（input swipe）；预设按 1920×1080 屏幕给出，其他分辨率改坐标

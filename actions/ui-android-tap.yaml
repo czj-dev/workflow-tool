@@ -1,4 +1,4 @@
-id: adb-tap
+id: ui-android-tap
 title: 点击坐标
 icon: hi:play
 description: 点击屏幕上的指定坐标（input tap）；坐标可直接填读屏 / 查找元素 / 按文本点击输出的 target_x、target_y

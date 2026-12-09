@@ -1,4 +1,4 @@
-id: adb-tap-text
+id: ui-android-tap-text
 title: 按文本点击
 icon: hi:text
 description: 按文本在屏幕上找到元素并点它的中心（最多等 5 秒）；同文案命中多个又没指定第几个时失败（AMBIGUOUS_TARGET），不会乱点
@@ -27,10 +27,11 @@ params:
     default: "0.5"
 presets:
   - name: PHONELINK
-    description: 注入页左上角的 PHONELINK 入口
+    description: 调试入口页（DebugActivity）上的 PHONELINK 入口
     values: { TEXT: PHONELINK, EXACT: "true" }
   - name: 注入 PHONELINK 热词
-    values: { TEXT: 注入 PHONELINK 热词, EXACT: "true" }
+    description: PHONELINK 页上的按钮，文案后面还带着一句说明，所以不开精确匹配
+    values: { TEXT: 注入 PHONELINK 热词, EXACT: "false" }
   - name: 注入
     values: { TEXT: 注入, EXACT: "true" }
 command:

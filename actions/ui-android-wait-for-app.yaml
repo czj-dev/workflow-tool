@@ -1,4 +1,4 @@
-id: adb-wait-for-app
+id: ui-android-wait-for-app
 title: 等应用到前台
 icon: hi:clock
 description: 等指定包名的应用来到前台再交回（默认最多等 20 秒，任何一块屏上的前台属于它即算）；等不到报 TIMEOUT，原因点名当时前台是哪个应用，并自动截屏留证

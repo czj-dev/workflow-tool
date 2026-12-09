@@ -1,4 +1,4 @@
-id: adb-scroll
+id: ui-android-scroll
 title: 滚动
 icon: hi:download
 description: 让页面内容朝指定方向翻半屏（手指反向滑动）；行程按屏幕比例换算，同一动作适配不同分辨率

@@ -42,19 +42,19 @@ func TestPhonelinkInjectWorkflowWiresRealCards(t *testing.T) {
 	}
 
 	// 步骤即操作顺序：拉起测试页面 → 等应用到前台 → 点 PHONELINK → 滚到最顶端 → 点「注入
-	// PHONELINK 热词」→ 定位输入框 → 点输入框 → 输入热词 → 点「注入」→ 点 X。
+	// PHONELINK 热词」→ 定位输入框 → 点输入框 → 输入热词 → 点「注入」→ 按返回键关闭。
 	// launch 是 shell 形态（PATH 上的 adb + jq），没有 operation。
 	want := []struct{ id, action, operation string }{
 		{"launch", "adb-debug-activity", ""},
-		{"wait-app", "adb-wait-for-app", "wait-for-app"},
-		{"open-phonelink", "adb-tap-text", "tap-text"},
-		{"scroll-top", "adb-scroll-until", "scroll-until"},
-		{"open-inject", "adb-tap-text", "tap-text"},
-		{"find-input", "adb-find-elements", "find-elements"},
-		{"tap-input", "adb-tap", "tap"},
+		{"wait-app", "ui-android-wait-for-app", "wait-for-app"},
+		{"open-phonelink", "ui-android-tap-text", "tap-text"},
+		{"scroll-top", "ui-android-scroll-until", "scroll-until"},
+		{"open-inject", "ui-android-tap-text", "tap-text"},
+		{"find-input", "ui-android-find-elements", "find-elements"},
+		{"tap-input", "ui-android-tap", "tap"},
 		{"input-hotword", "adb-input-text", "input-text"},
-		{"inject", "adb-tap-text", "tap-text"},
-		{"close", "adb-tap-text", "tap-text"},
+		{"inject", "ui-android-tap-text", "tap-text"},
+		{"close", "adb-keyevent", "press-key"},
 	}
 	if len(def.Steps) != len(want) {
 		var ids []string
@@ -101,16 +101,25 @@ func TestPhonelinkInjectWorkflowWiresRealCards(t *testing.T) {
 		t.Errorf("wait-app 等的包 %q 应与拉起的是同一个（adb-debug-activity 卡默认 %q）", pkg, cardDefault(launch, "PACKAGE"))
 	}
 
-	// 四次按文本点击都开精确匹配：「PHONELINK」既是标题又出现在「注入 PHONELINK 热词」里
+	// 三次按文本点击：「PHONELINK」「注入」两个字面就是整条文案，开精确匹配是防着同屏还有文案里
+	// 带这两个词的别的按钮；open-inject 不开——真机上按钮文案是「注入 PHONELINK 热词
+	// （APP.OPEN 改写判定）」，括号里的说明会随版本变，精确匹配等不到。
 	var texts []string
-	for _, id := range []string{"open-phonelink", "open-inject", "inject", "close"} {
+	for _, id := range []string{"open-phonelink", "inject"} {
 		if param(id, "EXACT") != "true" {
-			t.Errorf("%s 应开精确匹配（EXACT=true），否则同文案的标题与按钮分不清", id)
+			t.Errorf("%s 应开精确匹配（EXACT=true）", id)
 		}
 		texts = append(texts, param(id, "TEXT"))
 	}
-	if want := []string{"PHONELINK", "注入 PHONELINK 热词", "注入", "X"}; !slices.Equal(texts, want) {
-		t.Errorf("按文本点击的目标依次 = %q，期望 %q", texts, want)
+	if want := []string{"PHONELINK", "注入"}; !slices.Equal(texts, want) {
+		t.Errorf("开精确匹配的两步，目标依次 = %q，期望 %q", texts, want)
+	}
+	if p := params("open-inject"); len(p) != 1 || p["TEXT"] != "注入 PHONELINK 热词" {
+		t.Errorf("open-inject 应只给 TEXT（默认包含匹配）：%v", p)
+	}
+	// 收尾按返回键：点「注入」后弹窗自己收起，屏上没有关闭按钮可点
+	if p := params("close"); len(p) != 1 || p["KEYCODE"] != "back" {
+		t.Errorf("close 应只给 KEYCODE=back：%v", p)
 	}
 
 	// 滚到最顶端是「向上滚到边」：不给 TARGET_TEXT

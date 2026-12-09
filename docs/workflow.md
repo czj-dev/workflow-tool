@@ -495,14 +495,15 @@ steps:
   # 没等应用到前台就点，点的是上一个应用的界面
   - id: wait-app
     name: 等应用到前台
-    action: adb-wait-for-app
+    action: ui-android-wait-for-app
     params:
       PACKAGE: com.baidu.che.codriver
 
-  # 按文本点击都开精确匹配（EXACT）：同一段文案会同时出现在标题和按钮上，包含匹配分不清
+  # 「PHONELINK」「注入」都是按钮的整条文案：开精确匹配（EXACT）是防着同屏还有文案里带这两个词
+  # 的别的按钮，并不是非开不可；文案带着会变的后缀时反而要关——见 open-inject
   - id: open-phonelink
     name: 点击 PHONELINK
-    action: adb-tap-text
+    action: ui-android-tap-text
     params:
       TEXT: PHONELINK
       EXACT: "true"
@@ -512,28 +513,29 @@ steps:
   # 滑满 MAX_SWIPES 次画面仍在变 → TIMEOUT 并自动截屏留证
   - id: scroll-top
     name: 滚到最顶端
-    action: adb-scroll-until
+    action: ui-android-scroll-until
     params:
       DIRECTION: up
 
+  # 不开精确匹配：真机上按钮文案是「注入 PHONELINK 热词（APP.OPEN 改写判定）」，括号里的说明会随
+  # 版本变；这一页带「注入 PHONELINK 热词」的只有它一个，包含匹配就够
   - id: open-inject
     name: 点击「注入 PHONELINK 热词」
-    action: adb-tap-text
+    action: ui-android-tap-text
     params:
       TEXT: 注入 PHONELINK 热词
-      EXACT: "true"
 
   # 按文本找输入框不可靠（框里可能留着上次的内容），按「可输入」找
   - id: find-input
     name: 定位输入框
-    action: adb-find-elements
+    action: ui-android-find-elements
     params:
       EDITABLE: "true"
 
   # 点上一步交回的中心：坐标不写死，换个分辨率也能用
   - id: tap-input
     name: 点击输入框
-    action: adb-tap
+    action: ui-android-tap
     params:
       X: "${{ steps.find-input.outputs.target_x }}"
       Y: "${{ steps.find-input.outputs.target_y }}"
@@ -548,33 +550,33 @@ steps:
 
   - id: inject
     name: 点击「注入」
-    action: adb-tap-text
+    action: ui-android-tap-text
     params:
       TEXT: 注入
       EXACT: "true"
 
-  # 按文本点击同时认 text 与 content-desc：图标按钮没有文字，也能按它的描述点
+  # 点「注入」后弹窗自己收起，屏上没有关闭按钮可点：按返回键离开 PHONELINK 页，回到调试入口页
   - id: close
-    name: 点击 X 关闭
-    action: adb-tap-text
+    name: 按返回键关闭
+    action: adb-keyevent
     params:
-      TEXT: X
-      EXACT: "true"
+      KEYCODE: back
 ```
 
 几处写法的用意：
 
 | 步骤 | 写法 | 用意 |
 |---|---|---|
-| `wait-app` | 拉起页面后先 `adb-wait-for-app` 等包名到前台 | 应用还没起来就点，点的是上一个应用的界面 |
-| 按文本点击的四个步骤 | `EXACT: "true"` | 默认是包含匹配。「PHONELINK」既是标题又出现在「注入 PHONELINK 热词」里，「注入」也是它的一部分，包含匹配会命中多处，又没给 `INDEX` 就报 `AMBIGUOUS_TARGET` |
-| `scroll-top` | `adb-scroll-until` 只给 `DIRECTION: up` | 不给 `TARGET_TEXT` 就是滚到边：列表停在半路时先回到顶端，下一步要点的入口才在屏上 |
+| `wait-app` | 拉起页面后先 `ui-android-wait-for-app` 等包名到前台 | 应用还没起来就点，点的是上一个应用的界面 |
+| `open-phonelink`、`inject` | `EXACT: "true"` | 默认是包含匹配。「PHONELINK」「注入」都是按钮的整条文案，开精确匹配是防着同屏还有文案里带这两个词的别的按钮——包含匹配命中多处、又没给 `INDEX` 就报 `AMBIGUOUS_TARGET` |
+| `open-inject` | 不给 `EXACT` | 真机上按钮文案是「注入 PHONELINK 热词（APP.OPEN 改写判定）」，括号里的说明会随版本变，开精确匹配就等不到；这一页带「注入 PHONELINK 热词」的只有它，包含匹配就够 |
+| `scroll-top` | `ui-android-scroll-until` 只给 `DIRECTION: up` | 不给 `TARGET_TEXT` 就是滚到边：列表停在半路时先回到顶端，下一步要点的入口才在屏上 |
 | `find-input` | 按 `EDITABLE: "true"` 找，不按文本 | 输入框里可能留着上次的热词，按文本找不可靠 |
 | `tap-input` | `X` / `Y` 引用 `${{ steps.find-input.outputs.target_x }}` | 坐标接力，不写死 |
 | `input-hotword` | `CLEAR_FIRST: "true"`，不给 `SUBMIT` | 先清空再输入；提交交给界面上的「注入」按钮 |
-| `close` | `adb-tap-text` 点 `X` | 按文本点击同时认 `text` 与 `content-desc`：关闭按钮是没有文字的图标按钮，按它的描述也能点 |
+| `close` | `adb-keyevent` 按返回键（`KEYCODE: back`） | 点「注入」后弹窗自己收起，屏上没有关闭按钮可点；返回键离开 PHONELINK 页，回到调试入口页 |
 
-这份样例有两处依赖被测应用的实际界面，换应用时对照着改：弹窗右上角关闭按钮的 `text` 或 `content-desc` 是 `X`；点输入框之后焦点落在它里面（`CLEAR_FIRST` 清的是焦点所在的文本框）。
+这份样例依赖被测应用的实际界面，换应用时对照着改。样例里的三处文案（调试入口页的「PHONELINK」、PHONELINK 页的「注入 PHONELINK 热词」、弹窗的「注入」）与收尾那一步的界面行为都在真机（Android 14 车机）上核对过：点「注入」后弹窗自己收起，所以只需按一次返回键；点输入框之后焦点落在它里面（`CLEAR_FIRST` 清的是焦点所在的文本框）。换到别的应用时收尾那一步要重新确认——弹窗不自己收起的话，返回键先是关掉弹窗，人还在原来的页面上。
 
 哪一步失败，工作流就停在哪一步：那一步的 `outputs` 里带着一行原因、最后一帧的元素摘要和现场截图（见「step outputs」）。样例有用例守着（`internal/adb/interact/sample_workflow_test.go`）：九个 adb 步骤在假设备上按序跑通，逐步断言发给设备的命令；点「注入」被系统拒绝时停在那一步并留下截图；本节贴的内容与工作流文件不一致时测试失败。`launch` 是 shell 形态，只核对其动作与参数（`internal/api/phonelink_workflow_test.go`），不在假设备上跑。
 
@@ -596,7 +598,7 @@ steps:
   # 边滑边读屏：条目翻几屏才出现也能找到，读到它就停
   - id: find
     name: 滚动查找条目
-    action: adb-scroll-until
+    action: ui-android-scroll-until
     params:
       DIRECTION: down
       TARGET_TEXT: "${TARGET}"
@@ -609,7 +611,7 @@ steps:
   - id: tap
     name: 点击条目
     if: steps.find.outputs.code == 'OK'
-    action: adb-tap
+    action: ui-android-tap
     params:
       X: "${{ steps.find.outputs.target_x }}"
       Y: "${{ steps.find.outputs.target_y }}"

@@ -1,4 +1,4 @@
-id: adb-launch-app
+id: ui-android-launch-app
 title: 拉起应用
 icon: hi:package
 description: 按包名把应用拉起到前台（无需知道 Activity 名）；设备上没装时失败（TARGET_NOT_FOUND）

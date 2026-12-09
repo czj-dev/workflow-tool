@@ -5,7 +5,7 @@
 ## 完整字段参考
 
 ```yaml
-id: my-action                  # 必填，^[a-z0-9-]+$ 全局唯一
+id: my-action                  # 必填，^[a-z0-9-]+$ 全局唯一；首段前缀即分组
 title: 我的动作                 # 必填，按钮/卡片显示文字
 icon: hi:play                  # 可选，hugeicons 图标 key 或 emoji
 color: blue                    # 可选，卡片氛围色：amber | green | cyan | blue | violet（不写按组序循环）
@@ -54,6 +54,8 @@ hmi:                           # 可选，声明动作输出的交互视图
 
 - 格式：`^[a-z0-9-]+$`（小写字母、数字、连字符）
 - 全局唯一，重复 id 加载时报错
+- 首段（第一个 `-` 之前）就是三类页上的分组，其余各段是这张卡自己的名字：`adb-push` 在 ADB 组，`ui-android-tap` 在 UI 组。分组按用途划分，不按实现方式——`ui-android-*` 底层同样走 adb
+- 换组陈列就改 id，并同步引用它的 workflow / 调度；分组没有独立字段
 - 同时用作事件通道名：`action:<id>:output` / `action:<id>:done`
 
 ### command
@@ -354,6 +356,8 @@ command:
 |---|---|---|
 | `input-text` | `TEXT`(text,必填)、`CLEAR_FIRST`(bool)、`SUBMIT`(bool)、`KEEP_IME`(bool) | 纯 ASCII 走 `input text`（空格转 `%s`）；含中文/emoji/换行走 ADBKeyboard 输入法广播（检测 `com.android.adbkeyboard`，**未安装则自动安装内嵌 APK** → `ime enable`/`ime set` 切到 `.AdbIME` → `am broadcast -a ADB_INPUT_B64 --es msg <base64>`，base64 规避空格/引号/非 ASCII 转义）；输入后默认恢复原输入法，`KEEP_IME=true` 时保留 ADBKeyboard 便于连续输入。`CLEAR_FIRST=true` 先清空焦点文本框再输入（经 ADBKeyboard 的 `ADB_CLEAR_TEXT`，纯 ASCII 文本也因此走输入法；输入法起不来时回退「`MOVE_END` + 50 次 `DEL`」再 `input text`，比输入法慢，并在输出里注明）。`SUBMIT=true` 在输入成功后 `input keyevent 66` 回车提交——走输入法时回车排在恢复原输入法之后，按用户平时的输入法提交 |
 
+`input-text` 的内嵌输入法 APK 在个别车机上会被厂商安装器拒绝（实测一台 Vecentek 车机报 `INSTALL_FAILED_INVALID_APK: … failed to verify apk file name`），先跑一遍 `xdzs-device-init` 再试。
+
 **前台信息（1）**
 
 | operation | params | 说明 |
@@ -409,7 +413,7 @@ command:
 触手类的行为契约：
 
 - **等的是元素，不是固定时间**：`tap-text`、`wait-for-text` 在 `TIMEOUT_S` 内按 `POLL_INTERVAL_S` 轮询读屏，匹配规则同 `find-elements`（默认包含匹配，`EXACT=true` 精确匹配）；等待类默认等得比 `tap-text` 的 5 秒久（页面加载、应用启动都慢）。单轮读屏失败不算结论（启动动画期间 uiautomator 拿不到 idle 很常见），下一轮重来；一轮都没读成才是 `ADB_ERROR`，原因带最后一次真正读到的失败。每轮发一行进度（原地刷新），失败时 stderr 只有一行可读原因。
-- **时限封顶**：`TIMEOUT_S` 比动作的 `command.timeout` 长时以动作为准——结果码仍是 `TIMEOUT`，退出码沿用既有超时语义（-1），原因注明是动作超时先到期；单轮读屏卡住也不会把等待拖过 `TIMEOUT_S`。所以动作卡的 `command.timeout` 要比默认 `TIMEOUT_S` 留出余量（`adb-wait-stable` 的 90s 是给「慢设备」预设的 60 秒留的）。
+- **时限封顶**：`TIMEOUT_S` 比动作的 `command.timeout` 长时以动作为准——结果码仍是 `TIMEOUT`，退出码沿用既有超时语义（-1），原因注明是动作超时先到期；单轮读屏卡住也不会把等待拖过 `TIMEOUT_S`。所以动作卡的 `command.timeout` 要比默认 `TIMEOUT_S` 留出余量（`ui-android-wait-stable` 的 90s 是给「慢设备」预设的 60 秒留的）。
 - **手势方向**：`scroll` 的 `DIRECTION` 是页面内容的前进方向，手指反向滑；`swipe` 是显式起止坐标，手指方向即坐标方向。滚动行程按视口比例换算，视口取读屏根节点的包围盒，取不到回退 `wm size`，所以同一份参数在不同分辨率上比例一致。
 - **滑完再读**：`scroll-until` 每滑一次先等 `WAIT_AFTER_SWIPE_MS` 再读屏——列表的惯性滚动与重绘没结束就读，读到的是半路画面，会把还没停稳的误判成「到边」。
 - **失败留证**：触手、等待、滚动查找类遇 `TARGET_NOT_FOUND` / `TIMEOUT` / `ADB_ERROR` 时自动截一张现场图，路径写进 `screenshot_path`，原因行后面附一句注明（`现场截图：<路径>`）。落盘位置与 `read-screen` 的截图同一条链：`OUTPUT_PATH` 参数（显式文件路径）→ 全局配置 `OUTPUT_DIR` 下的 `screenshot-<CURRENT_TIME>.png` → 系统临时目录。留证是尽力而为，绝不盖住主结果码：截不成、截到整屏纯色（受保护页面 FLAG_SECURE / 熄屏，纯色文件不留）、留证的 10 秒时限先到 → `screenshot_path` 留空、原因里注明为什么没留。参数错误、命中歧义、设备离线说的是指令本身的问题，不留证；用户取消也不留。失败时还尽力带出最后一帧的元素摘要（`elements`），方便看出屏幕上当时有什么。

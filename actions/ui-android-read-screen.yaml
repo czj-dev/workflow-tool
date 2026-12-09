@@ -1,4 +1,4 @@
-id: adb-read-screen
+id: ui-android-read-screen
 title: 读屏
 icon: hi:text
 description: 读取当前屏幕的可感知元素（uiautomator dump 去噪拍平：文本、类型、坐标、可点/可输/可滚），渲染成可搜索的元素树；点叶子复制该元素的可见中心坐标

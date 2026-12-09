@@ -39,12 +39,13 @@ const debugMenu = `<hierarchy rotation="0">
   </node>
 </hierarchy>`
 
-// phonelinkTop 是 PHONELINK 页的顶端：标题下面一列功能，第一项是「注入 PHONELINK 热词」。
+// phonelinkTop 是 PHONELINK 页的顶端：标题下面一列功能，第一项是「注入 PHONELINK 热词」——真机上
+// 按钮文案后面还带着一句说明（括号里的会随版本变），所以示例按包含匹配点它。
 const phonelinkTop = `<hierarchy rotation="0">
   <node index="0" class="android.widget.FrameLayout" package="com.baidu.che.codriver" bounds="[0,0][1920,1080]">
     <node index="0" class="android.widget.TextView" text="PHONELINK" resource-id="com.baidu.che.codriver:id/title" bounds="[40,60][600,160]"/>
     <node index="1" class="androidx.recyclerview.widget.RecyclerView" scrollable="true" bounds="[0,200][1920,1080]">
-      <node index="0" class="android.widget.Button" text="注入 PHONELINK 热词" resource-id="com.baidu.che.codriver:id/inject_hotword" clickable="true" bounds="[40,240][800,360]"/>
+      <node index="0" class="android.widget.Button" text="注入 PHONELINK 热词（APP.OPEN 改写判定）" resource-id="com.baidu.che.codriver:id/inject_hotword" clickable="true" bounds="[40,240][800,360]"/>
       <node index="1" class="android.widget.Button" text="清除热词" clickable="true" bounds="[40,420][800,540]"/>
       <node index="2" class="android.widget.Button" text="连接状态" clickable="true" bounds="[40,600][800,720]"/>
     </node>
@@ -63,16 +64,17 @@ const phonelinkScrolled = `<hierarchy rotation="0">
   </node>
 </hierarchy>`
 
-// injectDialog 是点开「注入 PHONELINK 热词」后的弹窗：输入框里留着上次的热词，右下是「注入」
-// 按钮，右上角的关闭按钮是图标按钮——只有 content-desc「X」。
+// injectDialog 是点开「注入 PHONELINK 热词」后的弹窗：输入框里留着上次的热词，右下是「取消」
+// 与「注入」。弹窗没有关闭按钮——点「注入」后它自己收起（真机验收时确认），所以示例的最后
+// 一步是按返回键离开，而不是找按钮点。
 const injectDialog = `<hierarchy rotation="0">
   <node index="0" class="android.widget.FrameLayout" package="com.baidu.che.codriver" bounds="[0,0][1920,1080]">
     <node index="0" class="android.widget.LinearLayout" bounds="[460,290][1460,790]">
-      <node index="0" class="android.widget.TextView" text="注入热词" resource-id="com.baidu.che.codriver:id/title" bounds="[460,290][1460,390]"/>
+      <node index="0" class="android.widget.TextView" text="[Mock]PhoneLink 热词" resource-id="com.baidu.che.codriver:id/title" bounds="[460,290][1460,390]"/>
       <node index="1" class="android.widget.EditText" resource-id="com.baidu.che.codriver:id/hotword" text="上次的热词" focusable="true" bounds="[500,430][1420,550]"/>
-      <node index="2" class="android.widget.Button" text="注入" resource-id="com.baidu.che.codriver:id/inject" clickable="true" bounds="[1180,630][1420,750]"/>
+      <node index="2" class="android.widget.Button" text="取消" clickable="true" bounds="[900,630][1140,750]"/>
+      <node index="3" class="android.widget.Button" text="注入" resource-id="com.baidu.che.codriver:id/inject" clickable="true" bounds="[1180,630][1420,750]"/>
     </node>
-    <node index="1" class="android.widget.ImageButton" content-desc="X" resource-id="com.baidu.che.codriver:id/close" clickable="true" bounds="[1840,40][1920,120]"/>
   </node>
 </hierarchy>`
 
@@ -91,11 +93,11 @@ var sampleStep = map[string]int{
 	"close":          8,
 }
 
-// sampleScreens 是示例工作流一路读到的八帧，按读屏次序：调试入口页一帧；PHONELINK 页三帧——
-// 先停在半路，滑一次回到顶端，再滑一次画面没变即到边；点「注入 PHONELINK 热词」时读到的
-// 顶端；之后查找输入框、点「注入」、点 X 各读一帧弹窗。
+// sampleScreens 是示例工作流一路读到的七帧，按读屏次序：调试入口页一帧；PHONELINK 页四帧——
+// 先停在半路，滑一次回到顶端，再滑一次画面没变即到边，点「注入 PHONELINK 热词」时又读到一次
+// 顶端；之后查找输入框、点「注入」各读一帧弹窗。最后按返回键，不读屏。
 var sampleScreens = []string{
-	debugMenu, phonelinkScrolled, phonelinkTop, phonelinkTop, phonelinkTop, injectDialog, injectDialog, injectDialog,
+	debugMenu, phonelinkScrolled, phonelinkTop, phonelinkTop, phonelinkTop, injectDialog, injectDialog,
 }
 
 // recordingInput 是只记日志的 input 分支（与 fakeDevice 的同款）。
@@ -224,7 +226,7 @@ func sampleWorkflow(t *testing.T) *workflow.WorkflowDef {
 // ---------- 示例工作流 xdzs-phonelink-inject
 
 // 九个 adb 形态步骤按序跑通，设备依次收到：点 PHONELINK → 滑两次回到顶端 → 点「注入 PHONELINK
-// 热词」→ 点输入框 → 清空并输入热词 → 点「注入」→ 点 X。
+// 热词（APP.OPEN 改写判定）」→ 点输入框 → 清空并输入热词 → 点「注入」→ 按返回键离开。
 func TestSampleWorkflowInjectsHotwordEndToEnd(t *testing.T) {
 	run := runSample(t, sampleDevice(t, recordingInput, screenSteps(sampleScreens...)...), nil)
 	if run.res.ExitCode != 0 {
@@ -263,10 +265,10 @@ func TestSampleWorkflowInjectsHotwordEndToEnd(t *testing.T) {
 	}
 
 	want := append(append([]string{}, tappedOpen...), typedHotword(fmt.Sprint(run.vars["HOTWORD"]))...)
-	wantGestures(t, append(want, "input tap 1300 690", "input tap 1880 80")...)
+	wantGestures(t, append(want, "input tap 1300 690", "input keyevent 4")...)
 }
 
-// 哪一步失败就停在那一步：点「注入」被系统拒绝（ADB_ERROR），后面的 X 不再点；失败的那一步
+// 哪一步失败就停在那一步：点「注入」被系统拒绝（ADB_ERROR），后面的返回键不再按；失败的那一步
 // 带回结果码与现场截图，写条件分支、排错都用得上。
 func TestSampleWorkflowStopsAtFailedStepAndKeepsScreenshot(t *testing.T) {
 	dir := t.TempDir()

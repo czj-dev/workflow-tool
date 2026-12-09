@@ -1,4 +1,4 @@
-id: adb-find-elements
+id: ui-android-find-elements
 title: 查找元素
 icon: hi:test
 description: 按文本 / 可点击 / 可输入条件在当前屏幕找元素，输出命中数与目标中心坐标（供后续步骤按坐标点击）；一个都没有时失败（TARGET_NOT_FOUND）

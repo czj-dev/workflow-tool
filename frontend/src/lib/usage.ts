@@ -22,6 +22,7 @@ const PREFIX_LABELS: Record<string, string> = {
   adb: "ADB",
   ai: "AI",
   log: "LOG",
+  ui: "UI",
   demo: "演示",
 };
 export const MISC_KEY = "__misc__";

@@ -1,4 +1,4 @@
-id: adb-wait-for-text
+id: ui-android-wait-for-text
 title: 等文本出现
 icon: hi:loading
 description: 等某个文本出现在屏幕上再交回（默认最多等 20 秒），只等不点；等不到报 TIMEOUT 并自动截屏留证（路径见输出 screenshot_path）
@@ -23,7 +23,8 @@ params:
     default: "0.5"
 presets:
   - name: 注入 PHONELINK 热词
-    values: { TEXT: 注入 PHONELINK 热词, EXACT: "true" }
+    description: PHONELINK 页上的按钮，文案后面还带着一句说明，所以不开精确匹配
+    values: { TEXT: 注入 PHONELINK 热词, EXACT: "false" }
 command:
   adb:
     operation: wait-for-text

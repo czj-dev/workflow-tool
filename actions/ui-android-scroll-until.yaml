@@ -1,4 +1,4 @@
-id: adb-scroll-until
+id: ui-android-scroll-until
 title: 滚动查找
 icon: hi:download
 description: 边滚动边读屏：给了目标文本是「滚到它出现」，命中即停并输出它的中心坐标；不给是「滚到边」，滑到画面不再变化为止；滑满次数仍没达成报 TIMEOUT 并自动截屏留证

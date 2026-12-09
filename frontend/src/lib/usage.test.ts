@@ -180,6 +180,18 @@ describe("groupByPrefix", () => {
     expect(groups.ai.map((a) => a.id)).toEqual(["ai-bug-analyze"]);
   });
 
+  it("多段 id 只取第一段：ui-android-* 归 ui 组", () => {
+    // Arrange
+    const items = [mk("ui-android-tap"), mk("ui-android-scroll")];
+
+    // Act
+    const groups = groupByPrefix(items);
+
+    // Assert
+    expect(Object.keys(groups)).toEqual(["ui"]);
+    expect(groups.ui.map((a) => a.id)).toEqual(["ui-android-tap", "ui-android-scroll"]);
+  });
+
   it("无连字符的 id 归入 MISC 组", () => {
     const groups = groupByPrefix([mk("standalone"), mk("adb-logcat")]);
     expect(groups[MISC_KEY].map((a) => a.id)).toEqual(["standalone"]);
@@ -204,6 +216,7 @@ describe("groupLabel", () => {
   it("已注册前缀返回规范显示名", () => {
     expect(groupLabel("adb")).toBe("ADB");
     expect(groupLabel("ai")).toBe("AI");
+    expect(groupLabel("ui")).toBe("UI");
   });
 
   it("未注册前缀首字母大写", () => {

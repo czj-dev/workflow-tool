@@ -12,7 +12,7 @@ import (
 // 预设值要真能驱动 handler（先例：api 包的 android_build_workflow_test）。
 
 func TestReadScreenCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-read-screen")
+	la := adbtest.LoadCard(t, "ui-android-read-screen")
 	if la.Def.Command.Adb.Operation != "read-screen" || la.Def.HMI == nil || la.Def.HMI.Tree == nil {
 		t.Fatalf("读屏卡应走 read-screen 并声明 hmi.tree：operation=%q hmi=%+v", la.Def.Command.Adb.Operation, la.Def.HMI)
 	}
@@ -55,7 +55,7 @@ func TestReadScreenCard(t *testing.T) {
 }
 
 func TestFindElementsCard(t *testing.T) {
-	la := adbtest.LoadCard(t, "adb-find-elements")
+	la := adbtest.LoadCard(t, "ui-android-find-elements")
 	if la.Def.Command.Adb.Operation != "find-elements" || la.Def.HMI == nil || la.Def.HMI.Tree == nil {
 		t.Fatalf("查找卡应走 find-elements 并声明 hmi.tree：operation=%q hmi=%+v", la.Def.Command.Adb.Operation, la.Def.HMI)
 	}
