@@ -22,3 +22,8 @@ func killGroup(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// killSurvivors 是组杀之后的补杀：躲过第一刀的子进程仍在原来的进程组里，按组再杀一次即可。
+func killSurvivors(cmd *exec.Cmd) {
+	killGroup(cmd)
+}

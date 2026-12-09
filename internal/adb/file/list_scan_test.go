@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,14 +16,29 @@ import (
 	"workflow-tool/internal/runner"
 )
 
+// warmedMarker 是预热那一跑留在脚本旁的标记，只有预热会创建它。
+const warmedMarker = ".warmed"
+
+// warmUpGuard 置于脚本正文之前：只在夹具预热（FAKE_ADB_WARMUP=1）时命中，留下标记即退出，不执行正文。
+const warmUpGuard = `[ "${FAKE_ADB_WARMUP:-}" = 1 ] && { : > "$0` + warmedMarker + `"; exit 0; }`
+
 func fakeListRunner(t *testing.T, script string, timeout time.Duration) *adb.ADBRunner {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake adb uses a POSIX shell")
 	}
 	filename := filepath.Join(t.TempDir(), "adb")
-	if err := os.WriteFile(filename, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+	// macOS 会在一个新可执行文件首次启动时做一次按文件缓存的 Gatekeeper 评估（统一日志里 syspolicyd 的
+	// GK performScan → XprotectService → evaluateScanResult 与首次启动的时间窗重合，同一文件的后续启动没有这组记录）：
+	// 实测首次启动 150 ms 到 1 s 以上（随负载变长），同一文件之后 14–45 ms。它与被测场景无关，却会吃掉
+	// 本文件 1 s 级的超时预算，所以写入后带 FAKE_ADB_WARMUP=1 空跑一次，把这笔开销先付掉。
+	if err := os.WriteFile(filename, []byte("#!/bin/sh\n"+warmUpGuard+"\n"+script), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	warmUp := exec.Command(filename)
+	warmUp.Env = append(os.Environ(), "FAKE_ADB_WARMUP=1")
+	if err := warmUp.Run(); err != nil {
+		t.Fatalf("warm up %s: %v", filename, err)
 	}
 	return &adb.ADBRunner{
 		Operation: "list-files", Timeout: timeout,
@@ -45,6 +61,19 @@ func runList(t *testing.T, ctx context.Context, r *adb.ADBRunner, params map[str
 		}
 	})
 	return result, frame, warnings
+}
+
+// 新写入的脚本首次启动要额外等系统做一次首次执行评估（见 fakeListRunner），这笔时间不属于被测场景：
+// 夹具交出的脚本必须已经空跑过一次，且空跑不执行脚本正文。
+func TestFakeListRunnerHandsOutAWarmedScript(t *testing.T) {
+	launches := filepath.Join(t.TempDir(), "launches")
+	r := fakeListRunner(t, "printf x >> '"+launches+"'\n", time.Second)
+	if body, err := os.ReadFile(launches); err == nil {
+		t.Fatalf("预热执行了脚本正文: %q", body)
+	}
+	if _, err := os.Stat(r.ResolvePaths().Adb + warmedMarker); err != nil {
+		t.Fatalf("新脚本没有预热，首次启动的系统评估会占用用例的超时预算: %v", err)
+	}
 }
 
 func TestListFilesRecursesFourLevelsWithProperties(t *testing.T) {

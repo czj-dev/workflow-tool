@@ -1,0 +1,42 @@
+id: ui-android-scroll-until
+title: 滚动查找
+icon: hi:download
+description: 边滚动边读屏：给了目标文本是「滚到它出现」，命中即停并输出它的中心坐标；不给是「滚到边」，滑到画面不再变化为止；滑满次数仍没达成报 TIMEOUT 并自动截屏留证
+params:
+  - id: DIRECTION
+    label: 内容方向
+    type: select
+    default: down
+    options: [down, up, left, right]
+    description: down = 往下找（手指上滑），up = 往上找（手指下滑）
+  - id: TARGET_TEXT
+    label: 目标文本
+    type: text
+    description: 留空是滚到边
+  - id: MAX_SWIPES
+    label: 最多滑几次
+    type: text
+    default: "10"
+  - id: DISTANCE_RATIO
+    label: 每次行程（占屏幕比例）
+    type: text
+    default: "0.5"
+    description: 0.05–0.8，超出会夹到边界
+  - id: DURATION_MS
+    label: 滑动时长（毫秒）
+    type: text
+    default: "300"
+  - id: WAIT_AFTER_SWIPE_MS
+    label: 每次滑完再等（毫秒）
+    type: text
+    default: "400"
+    description: 等惯性滚动与重绘结束，之后读到的才是滑完的画面
+presets:
+  - name: 滚到最顶端
+    values: { DIRECTION: up }
+  - name: 滚到最底端
+    values: { DIRECTION: down }
+command:
+  adb:
+    operation: scroll-until
+  timeout: 120s

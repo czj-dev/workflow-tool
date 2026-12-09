@@ -1,0 +1,26 @@
+id: ui-android-tap
+title: 点击坐标
+icon: hi:play
+description: 点击屏幕上的指定坐标（input tap）；坐标可直接填读屏 / 查找元素 / 按文本点击输出的 target_x、target_y
+params:
+  - id: X
+    label: X 坐标（像素）
+    type: text
+    required: true
+  - id: Y
+    label: Y 坐标（像素）
+    type: text
+    required: true
+  - id: DURATION_MS
+    label: 按住时长（毫秒）
+    type: text
+    description: 留空 = 普通点击；填了则按住这么久再松开（长按）
+presets:
+  - name: 点屏幕中心（1920×1080）
+    values: { X: "960", Y: "540" }
+  - name: 长按屏幕中心 1 秒
+    values: { X: "960", Y: "540", DURATION_MS: "1000" }
+command:
+  adb:
+    operation: tap
+  timeout: 30s

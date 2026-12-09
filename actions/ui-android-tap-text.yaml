@@ -1,0 +1,40 @@
+id: ui-android-tap-text
+title: 按文本点击
+icon: hi:text
+description: 按文本在屏幕上找到元素并点它的中心（最多等 5 秒）；同文案命中多个又没指定第几个时失败（AMBIGUOUS_TARGET），不会乱点
+params:
+  - id: TEXT
+    label: 文本
+    type: text
+    required: true
+    description: 默认包含匹配（区分大小写）
+  - id: EXACT
+    label: 精确匹配
+    type: bool
+    default: "false"
+    description: 打开后要求文本完全相等，「设置」不再命中「系统设置」
+  - id: INDEX
+    label: 第几个命中
+    type: text
+    description: 从 1 起；留空则必须只命中一个
+  - id: TIMEOUT_S
+    label: 最多等几秒
+    type: text
+    default: "5"
+  - id: POLL_INTERVAL_S
+    label: 轮询间隔（秒）
+    type: text
+    default: "0.5"
+presets:
+  - name: PHONELINK
+    description: 调试入口页（DebugActivity）上的 PHONELINK 入口
+    values: { TEXT: PHONELINK, EXACT: "true" }
+  - name: 注入 PHONELINK 热词
+    description: PHONELINK 页上的按钮，文案后面还带着一句说明，所以不开精确匹配
+    values: { TEXT: 注入 PHONELINK 热词, EXACT: "false" }
+  - name: 注入
+    values: { TEXT: 注入, EXACT: "true" }
+command:
+  adb:
+    operation: tap-text
+  timeout: 30s

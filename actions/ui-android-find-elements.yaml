@@ -1,0 +1,44 @@
+id: ui-android-find-elements
+title: 查找元素
+icon: hi:test
+description: 按文本 / 可点击 / 可输入条件在当前屏幕找元素，输出命中数与目标中心坐标（供后续步骤按坐标点击）；一个都没有时失败（TARGET_NOT_FOUND）
+params:
+  - id: TEXT
+    label: 文本
+    type: text
+    description: 留空则不按文本过滤；默认包含匹配（区分大小写）
+  - id: EXACT
+    label: 精确匹配
+    type: bool
+    default: "false"
+    description: 打开后要求文本完全相等，「设置」不再命中「系统设置」
+  - id: CLICKABLE
+    label: 可点击
+    type: select
+    default: any
+    options: [any, "true", "false"]
+    description: any 不过滤；true 只要可点击的；false 只要不可点击的
+  - id: EDITABLE
+    label: 可输入
+    type: select
+    default: any
+    options: [any, "true", "false"]
+    description: any 不过滤；true 只要输入框；false 只要非输入框
+  - id: INDEX
+    label: 取第几个命中
+    type: text
+    default: "1"
+    description: 从 1 起；超出命中数报 INVALID_PARAM
+presets:
+  - name: 可点击的元素
+    description: 不限文本，列出屏幕上所有可点击元素
+    values: { TEXT: "", CLICKABLE: "true", EDITABLE: any, EXACT: "false", INDEX: "1" }
+  - name: 输入框
+    description: 定位屏幕上的输入框，输出中心坐标供「点击」使用
+    values: { TEXT: "", EDITABLE: "true", CLICKABLE: any, EXACT: "false", INDEX: "1" }
+hmi:
+  tree: {}
+command:
+  adb:
+    operation: find-elements
+  timeout: 30s

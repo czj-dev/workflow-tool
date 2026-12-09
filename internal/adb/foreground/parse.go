@@ -1,10 +1,10 @@
 // Package foreground 是 adb 前台信息域：foreground-info operation 一次输出
 // 前台 Activity、焦点窗口（多 display 分组）与 View 树（uiautomator 无障碍树）
-// 的格式化报告。解析/排版均为纯函数，采集与编排见 collect.go / register.go。
+// 的格式化报告。Activity/窗口的解析与排版是纯函数，采集与编排见 collect.go /
+// register.go；View 树的采集与解析复用 uidump 包（读屏/触手同一份）。
 package foreground
 
 import (
-	"encoding/xml"
 	"regexp"
 	"strings"
 )
@@ -22,14 +22,25 @@ type ForegroundActivity struct {
 // 兼容多用户 u\d+；旧字段 ResumedActivity: 与之并存，只认 topResumedActivity。
 var topResumedRe = regexp.MustCompile(`topResumedActivity=ActivityRecord\{[^ ]+ u\d+ (\S+) t(\d+)\}`)
 
-// parseTopActivity 从 dumpsys activity activities 全文解析前台 Activity，多命中取首个。
+// ParseTopActivities 从 dumpsys activity activities 全文解析全部 topResumedActivity，
+// 按输出顺序返回。多屏车机每块 display 各有一个前台 Activity（Display #N 分段）：
+// foreground-info 只看首个，wait-for-app 关心「任意一块屏的前台包名」。
+func ParseTopActivities(dump string) []ForegroundActivity {
+	var out []ForegroundActivity
+	for _, m := range topResumedRe.FindAllStringSubmatch(dump, -1) {
+		pkg, short := splitComponent(m[1])
+		out = append(out, ForegroundActivity{Component: m[1], Package: pkg, ShortName: short, TaskID: m[2]})
+	}
+	return out
+}
+
+// parseTopActivity 解析前台 Activity，多命中（多 display）取首个。
 func parseTopActivity(dump string) (ForegroundActivity, bool) {
-	m := topResumedRe.FindStringSubmatch(dump)
-	if m == nil {
+	all := ParseTopActivities(dump)
+	if len(all) == 0 {
 		return ForegroundActivity{}, false
 	}
-	pkg, short := splitComponent(m[1])
-	return ForegroundActivity{Component: m[1], Package: pkg, ShortName: short, TaskID: m[2]}, true
+	return all[0], true
 }
 
 // splitComponent 拆组件串：`pkg/.Short` 取 '/' 两侧（short 去前导 '.'，保留内部 '.'）；
@@ -99,43 +110,4 @@ func parseWindowDisplays(dump string) []WindowDisplay {
 		}
 	}
 	return out
-}
-
-// UINode 是 uiautomator dump 的一个节点（无障碍树，非字面 View 树——
-// 用于定位可交互控件）。
-type UINode struct {
-	Class         string   `xml:"class,attr"`
-	Text          string   `xml:"text,attr"`
-	ContentDesc   string   `xml:"content-desc,attr"`
-	ResourceID    string   `xml:"resource-id,attr"`
-	Package       string   `xml:"package,attr"`
-	Index         string   `xml:"index,attr"`
-	DrawingOrder  string   `xml:"drawing-order,attr"`
-	Bounds        string   `xml:"bounds,attr"`
-	Clickable     *bool    `xml:"clickable,attr"`
-	Enabled       *bool    `xml:"enabled,attr"`
-	Focusable     *bool    `xml:"focusable,attr"`
-	Focused       *bool    `xml:"focused,attr"`
-	Selected      *bool    `xml:"selected,attr"`
-	Checked       *bool    `xml:"checked,attr"`
-	Scrollable    *bool    `xml:"scrollable,attr"`
-	VisibleToUser *bool    `xml:"visible-to-user,attr"`
-	Nodes         []UINode `xml:"node"`
-}
-
-// UITree 是 uiautomator dump XML 的根。XMLName 强校验根元素是 hierarchy，
-// 非 hierarchy 输出（错误信息）会 Unmarshal 失败。
-type UITree struct {
-	XMLName  xml.Name `xml:"hierarchy"`
-	Rotation string   `xml:"rotation,attr"`
-	Node     UINode   `xml:"node"`
-}
-
-// parseUITree 解析 uiautomator dump 的 XML。
-func parseUITree(data string) (*UITree, error) {
-	var t UITree
-	if err := xml.Unmarshal([]byte(data), &t); err != nil {
-		return nil, err
-	}
-	return &t, nil
 }

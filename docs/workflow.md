@@ -193,6 +193,18 @@ stdout 中 `##[output key=value]` 行会被解析为 `steps.<id>.outputs.key`。
 
 **未写 `id` 的 step 引用注意**：未写 `id` 的 step 用索引兜底（键为 `"0"`/`"1"`…），此时**必须**用 bracket 语法引用：`steps["0"].outputs.exit_code`（expr 的点语法不接受数字开头的键，`steps.0.outputs.exit_code` 无法解析）。推荐给需要被引用的 step 都显式写 `id`，用 `steps.<id>.outputs.<key>` 点语法引用即可。
 
+### 读屏 / 触手步骤（adb 形态）
+
+`read-screen`、`find-elements`、`tap`、`tap-text`、`swipe`、`scroll`、`press-key`、`launch-app`、`wait-for-text`、`wait-for-app`、`wait-stable`、`scroll-until` 这 12 个 action 的产出不走 `##[output` 文本协议行，由 Go 侧直接写进 `steps.<id>.outputs`，坐标、含空格的文本、路径都不会被转义或截断。写工作流时用到三样：
+
+| 用途 | 写法 |
+|---|---|
+| 按结果分支 | `if: steps.<id>.outputs.code == 'OK'`；结果码共 8 个，取值与归类见 [action.md 的「结果码与结构化 outputs」](action.md#结果码与结构化-outputs) |
+| 坐标接力 | 下一步的 `tap` 写 `X: "${{ steps.<id>.outputs.target_x }}"`、`Y: "${{ steps.<id>.outputs.target_y }}"`，点的是上一步找到（或点过）的那个元素的可见中心 |
+| 失败排错 | `message`（一行原因）、`elements`（最后一帧的元素摘要）、`screenshot_path`（没找到 / 超时 / adb 报错时自动截的现场图） |
+
+失败的步骤默认中断整条工作流，后面的步骤不再执行。要按结果码走不同分支，就给它 `continue_on_error: true`，后面的步骤再用 `if` 分流——没找到时由哪一支把工作流判为失败，那一支得自己 `exit 1`，写法见下方[滚动查找样例](#滚动查找在列表里找到条目再点它)。
+
 ### 安全提示：${{ }} 直接拼接进 run 命令
 
 `${{ expr }}` 的求值结果会被**未经转义**地字符串拼接进 `run` 命令，写入临时脚本后交给 bash（默认）执行。这与 GitHub Actions 的取向一致——是设计取向，不是 bug，但**使用者必须留意**：
@@ -453,6 +465,173 @@ steps:
 ```
 
 构建步骤与 GUI 共用 [`android-build`](action.md#android-build) 动作，显式传入工程目录、模块和 variant，超时为 `10m`。用户在自己的全局配置中提供 `XDZS_SPEECH_DIR`；`BUILD_ARGS` 未传时使用空列表。本动作仅构建、不产出 `apk_path`，原 `find-apk`、安装、等待、启动与设备初始化步骤不变（上例省略了 APK 查找细节）。旧 `xdzs-build-app` 退役，仓库外的旧 ID 引用需手动迁移；此示例不表示真实工程构建已验证。
+
+### 读屏 / 触手：注入 PHONELINK 热词
+
+与仓库里的 `workflows/xdzs-phonelink-inject.yaml` 内容一致。整条链路不写死一个坐标：每一步先读屏找到元素，再点它的可见中心，点位跟着当帧画面走。
+
+```yaml
+id: xdzs-phonelink-inject
+title: 注入 PHONELINK 热词
+icon: hi:test
+description: "拉起测试页面 → 等应用到前台 → 进入 PHONELINK → 滚到最顶端 → 点开注入页 → 输入热词并注入 → 关闭"
+
+params:
+  - id: HOTWORD
+    label: 热词
+    type: text
+    required: true
+    default: 测试热词
+    description: 要注入的热词文本
+
+steps:
+  # 不带启动参数拉起 DebugActivity：停在调试入口页，而不是直接执行某个调试按钮
+  - id: launch
+    name: 拉起测试页面
+    action: adb-debug-activity
+    params:
+      ARGS: '[]'
+
+  # 没等应用到前台就点，点的是上一个应用的界面
+  - id: wait-app
+    name: 等应用到前台
+    action: ui-android-wait-for-app
+    params:
+      PACKAGE: com.baidu.che.codriver
+
+  # 「PHONELINK」「注入」都是按钮的整条文案：开精确匹配（EXACT）是防着同屏还有文案里带这两个词
+  # 的别的按钮，并不是非开不可；文案带着会变的后缀时反而要关——见 open-inject
+  - id: open-phonelink
+    name: 点击 PHONELINK
+    action: ui-android-tap-text
+    params:
+      TEXT: PHONELINK
+      EXACT: "true"
+
+  # 只给 DIRECTION、不给 TARGET_TEXT 就是滚到边：列表停在半路时先回到顶端，目标才在屏上。
+  # 每滑完一次先等 WAIT_AFTER_SWIPE_MS（默认 400ms）再读屏，相邻两帧画面相同即算到边；
+  # 滑满 MAX_SWIPES 次画面仍在变 → TIMEOUT 并自动截屏留证
+  - id: scroll-top
+    name: 滚到最顶端
+    action: ui-android-scroll-until
+    params:
+      DIRECTION: up
+
+  # 不开精确匹配：真机上按钮文案是「注入 PHONELINK 热词（APP.OPEN 改写判定）」，括号里的说明会随
+  # 版本变；这一页带「注入 PHONELINK 热词」的只有它一个，包含匹配就够
+  - id: open-inject
+    name: 点击「注入 PHONELINK 热词」
+    action: ui-android-tap-text
+    params:
+      TEXT: 注入 PHONELINK 热词
+
+  # 按文本找输入框不可靠（框里可能留着上次的内容），按「可输入」找
+  - id: find-input
+    name: 定位输入框
+    action: ui-android-find-elements
+    params:
+      EDITABLE: "true"
+
+  # 点上一步交回的中心：坐标不写死，换个分辨率也能用
+  - id: tap-input
+    name: 点击输入框
+    action: ui-android-tap
+    params:
+      X: "${{ steps.find-input.outputs.target_x }}"
+      Y: "${{ steps.find-input.outputs.target_y }}"
+
+  # 先清空再输入；不回车——提交交给界面上的「注入」按钮
+  - id: input-hotword
+    name: 输入热词
+    action: adb-input-text
+    params:
+      TEXT: "${HOTWORD}"
+      CLEAR_FIRST: "true"
+
+  - id: inject
+    name: 点击「注入」
+    action: ui-android-tap-text
+    params:
+      TEXT: 注入
+      EXACT: "true"
+
+  # 点「注入」后弹窗自己收起，屏上没有关闭按钮可点：按返回键离开 PHONELINK 页，回到调试入口页
+  - id: close
+    name: 按返回键关闭
+    action: adb-keyevent
+    params:
+      KEYCODE: back
+```
+
+几处写法的用意：
+
+| 步骤 | 写法 | 用意 |
+|---|---|---|
+| `wait-app` | 拉起页面后先 `ui-android-wait-for-app` 等包名到前台 | 应用还没起来就点，点的是上一个应用的界面 |
+| `open-phonelink`、`inject` | `EXACT: "true"` | 默认是包含匹配。「PHONELINK」「注入」都是按钮的整条文案，开精确匹配是防着同屏还有文案里带这两个词的别的按钮——包含匹配命中多处、又没给 `INDEX` 就报 `AMBIGUOUS_TARGET` |
+| `open-inject` | 不给 `EXACT` | 真机上按钮文案是「注入 PHONELINK 热词（APP.OPEN 改写判定）」，括号里的说明会随版本变，开精确匹配就等不到；这一页带「注入 PHONELINK 热词」的只有它，包含匹配就够 |
+| `scroll-top` | `ui-android-scroll-until` 只给 `DIRECTION: up` | 不给 `TARGET_TEXT` 就是滚到边：列表停在半路时先回到顶端，下一步要点的入口才在屏上 |
+| `find-input` | 按 `EDITABLE: "true"` 找，不按文本 | 输入框里可能留着上次的热词，按文本找不可靠 |
+| `tap-input` | `X` / `Y` 引用 `${{ steps.find-input.outputs.target_x }}` | 坐标接力，不写死 |
+| `input-hotword` | `CLEAR_FIRST: "true"`，不给 `SUBMIT` | 先清空再输入；提交交给界面上的「注入」按钮 |
+| `close` | `adb-keyevent` 按返回键（`KEYCODE: back`） | 点「注入」后弹窗自己收起，屏上没有关闭按钮可点；返回键离开 PHONELINK 页，回到调试入口页 |
+
+这份样例依赖被测应用的实际界面，换应用时对照着改。样例里的三处文案（调试入口页的「PHONELINK」、PHONELINK 页的「注入 PHONELINK 热词」、弹窗的「注入」）与收尾那一步的界面行为都在真机（Android 14 车机）上核对过：点「注入」后弹窗自己收起，所以只需按一次返回键；点输入框之后焦点落在它里面（`CLEAR_FIRST` 清的是焦点所在的文本框）。换到别的应用时收尾那一步要重新确认——弹窗不自己收起的话，返回键先是关掉弹窗，人还在原来的页面上。
+
+哪一步失败，工作流就停在哪一步：那一步的 `outputs` 里带着一行原因、最后一帧的元素摘要和现场截图（见「step outputs」）。样例有用例守着（`internal/adb/interact/sample_workflow_test.go`）：九个 adb 步骤在假设备上按序跑通，逐步断言发给设备的命令；点「注入」被系统拒绝时停在那一步并留下截图；本节贴的内容与工作流文件不一致时测试失败。`launch` 是 shell 形态，只核对其动作与参数（`internal/api/phonelink_workflow_test.go`），不在假设备上跑。
+
+### 滚动查找：在列表里找到条目再点它
+
+在长列表里找一条目，找到就点它——条目不一定在第一屏，先滚到它出现，再把它交回的中心交给 `tap`。这一份是参考样例，不在 `workflows/` 目录里；把 `TARGET` 换成要找的条目就能照着改。
+
+```yaml
+id: scroll-find-tap
+title: 滚动查找并点击
+icon: hi:text
+params:
+  - id: TARGET
+    label: 要找的条目
+    type: text
+    required: true
+
+steps:
+  # 边滑边读屏：条目翻几屏才出现也能找到，读到它就停
+  - id: find
+    name: 滚动查找条目
+    action: ui-android-scroll-until
+    params:
+      DIRECTION: down
+      TARGET_TEXT: "${TARGET}"
+      MAX_SWIPES: "5"
+      WAIT_AFTER_SWIPE_MS: "600"
+    # 没找到不让工作流停在这里：结果码在 outputs 里，交给后面的步骤分流
+    continue_on_error: true
+
+  # 找到了：点上一步交回的条目中心，坐标不写死
+  - id: tap
+    name: 点击条目
+    if: steps.find.outputs.code == 'OK'
+    action: ui-android-tap
+    params:
+      X: "${{ steps.find.outputs.target_x }}"
+      Y: "${{ steps.find.outputs.target_y }}"
+
+  # 没找到：工作流得以失败收场，原因写清楚
+  - id: miss
+    name: 没找到
+    if: steps.find.outputs.code != 'OK'
+    run: |
+      echo "没找到 ${TARGET}" >&2
+      exit 1
+```
+
+几处要注意的：
+
+- **`continue_on_error` 的分支要自己收尾**：`find` 失败后工作流不停，`tap` 按 `code` 跳过，`miss` 必须 `exit 1`——去掉它，没找到条目，工作流照样以成功收场。
+- **列表是动态的也能找**：`scroll-until` 每滑一次等 `WAIT_AFTER_SWIPE_MS` 再读一帧，每一帧单独匹配，条目在滚动途中换位置、后面才加载出来都能被读到；某一轮没读成屏就不滑（看不清画面就滑是盲滑），下一轮重来。滑满 `MAX_SWIPES` 仍没出现才报 `TIMEOUT`。条目加载得慢就调大 `WAIT_AFTER_SWIPE_MS`。
+- **没找到时先看三样**：`steps.find.outputs.message`（原因，带已滑次数）、`elements`（最后一帧的元素摘要）、`screenshot_path`（现场截图）。条目明明在截图里、却不在 `elements` 里，多半是滑完之后页面还没停稳就读了屏（也可能是这个控件不进无障碍树）：先调大 `WAIT_AFTER_SWIPE_MS` 再试。
+
+这份样例同样有用例跑着（同一个测试文件，直接读本节这段 yaml）：目标翻两屏才出现时点在它的可见中心、`miss` 跳过；目标一直不出现时 `find` 报 `TIMEOUT` 并截屏、`tap` 跳过、工作流以 `miss` 的退出码 1 收场。
 
 ## 作为调度目标
 

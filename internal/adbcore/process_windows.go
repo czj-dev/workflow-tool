@@ -33,3 +33,7 @@ func killGroup(cmd *exec.Cmd) {
 	_ = kill.Run() // 进程已退出时 taskkill 报错，忽略
 	_ = cmd.Process.Kill()
 }
+
+// killSurvivors 在 Windows 上是空操作：这里没有「按进程组」可杀，组长已退出后再按 PID
+// 强杀，只可能误伤复用了该 PID 的无关进程。
+func killSurvivors(cmd *exec.Cmd) {}

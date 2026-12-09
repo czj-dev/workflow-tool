@@ -193,16 +193,21 @@ func (s *Service) startRun(rec runstore.Record, source *runSource) *runstore.Ses
 //
 //	defer s.settleRun(ctx, sess, source, started, &finished, release)()
 //
-// 正常路径都显式收尾（写运行记录终态、更新调度结果）并把 finished 置真；走到这里的只有
-// 意外退出——运行记录与调度状态都要有个交代，最后释放目标锁（release）。
+// 收尾的次序是「先释放目标（release），再交代运行记录与调度状态」，正常路径也是：
+// 运行一结束就先释放目标，再公布结束（done 事件、运行记录终态、调度结果）并把 finished
+// 置真。订阅结束的一方——前端重新开放「运行 / 续跑」、到点的调度、Agent 的 CLI——紧接着
+// 再发起同一目标，先释放才不会撞上「正在运行」。走到 defer 这里的只有意外退出：运行记录
+// 与调度状态都要有个交代，目标同样最先释放。
+// release 由调用方包成只生效一次（sync.OnceFunc）：正常路径已经释放过，兜底晚于它，那时
+// 同一目标上可能已经开始新的运行，再释放会清掉它的取消入口与目标锁。
 // endRun 对已终结的会话无副作用，所以兜底重复执行是安全的。
 func (s *Service) settleRun(ctx context.Context, sess *runstore.Session, source *runSource, started time.Time, finished *bool, release func()) func() {
 	return func() {
+		release()
 		s.endRun(sess, -1, ctx.Err(), nil)
 		if source != nil && !*finished {
 			s.finishScheduleRun(source, source.token, -1, ctx.Err(), time.Since(started))
 		}
-		release()
 	}
 }
 

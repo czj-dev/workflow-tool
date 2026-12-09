@@ -1,0 +1,38 @@
+id: ui-android-scroll
+title: 滚动
+icon: hi:download
+description: 让页面内容朝指定方向翻半屏（手指反向滑动）；行程按屏幕比例换算，同一动作适配不同分辨率
+params:
+  - id: DIRECTION
+    label: 内容方向
+    type: select
+    default: down
+    options: [down, up, left, right]
+    description: down = 看下面的内容（手指上滑），up = 回到上面（手指下滑）
+  - id: DISTANCE_RATIO
+    label: 行程（占屏幕比例）
+    type: text
+    default: "0.5"
+    description: 0.05–0.8，超出会夹到边界
+  - id: DURATION_MS
+    label: 滑动时长（毫秒）
+    type: text
+    default: "300"
+  - id: WAIT_AFTER_MS
+    label: 滑完再等（毫秒）
+    type: text
+    default: "400"
+    description: 等惯性滚动与重绘结束，后续步骤读到的才是滑完的画面
+presets:
+  - name: 向下翻半屏
+    values: { DIRECTION: down, DISTANCE_RATIO: "0.5" }
+  - name: 向上翻半屏
+    values: { DIRECTION: up, DISTANCE_RATIO: "0.5" }
+  - name: 向左翻半屏
+    values: { DIRECTION: left, DISTANCE_RATIO: "0.5" }
+  - name: 向右翻半屏
+    values: { DIRECTION: right, DISTANCE_RATIO: "0.5" }
+command:
+  adb:
+    operation: scroll
+  timeout: 30s

@@ -1,0 +1,31 @@
+id: ui-android-wait-for-text
+title: 等文本出现
+icon: hi:loading
+description: 等某个文本出现在屏幕上再交回（默认最多等 20 秒），只等不点；等不到报 TIMEOUT 并自动截屏留证（路径见输出 screenshot_path）
+params:
+  - id: TEXT
+    label: 文本
+    type: text
+    required: true
+    description: 默认包含匹配（区分大小写）
+  - id: EXACT
+    label: 精确匹配
+    type: bool
+    default: "false"
+    description: 打开后要求文本完全相等，「设置」不再命中「系统设置」
+  - id: TIMEOUT_S
+    label: 最多等几秒
+    type: text
+    default: "20"
+  - id: POLL_INTERVAL_S
+    label: 轮询间隔（秒）
+    type: text
+    default: "0.5"
+presets:
+  - name: 注入 PHONELINK 热词
+    description: PHONELINK 页上的按钮，文案后面还带着一句说明，所以不开精确匹配
+    values: { TEXT: 注入 PHONELINK 热词, EXACT: "false" }
+command:
+  adb:
+    operation: wait-for-text
+  timeout: 30s

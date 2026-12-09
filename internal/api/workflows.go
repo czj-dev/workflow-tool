@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"workflow-tool/internal/actionrun"
@@ -171,8 +172,9 @@ func (s *Service) CancelWorkflow(id string) {
 func (s *Service) executeWorkflow(ctx context.Context, id string, lw workflow.LoadedWorkflow, params map[string]any, source *runSource, sess *runstore.Session) {
 	started := time.Now()
 	finished := false
-	// 兜底同 execute。
-	defer s.settleRun(ctx, sess, source, started, &finished, func() { s.wfRunning.end(id) })()
+	// 兜底同 execute；收尾次序与只释放一次见 settleRun。
+	release := sync.OnceFunc(func() { s.wfRunning.end(id) })
+	defer s.settleRun(ctx, sess, source, started, &finished, release)()
 
 	ev := newWorkflowEvents(s.app, id)
 	ev.Sink = sess
@@ -185,6 +187,8 @@ func (s *Service) executeWorkflow(ctx context.Context, id string, lw workflow.Lo
 	// AI 步骤的回调占目标锁、ctx 挂在本 workflow 的 ctx 之下（见 run.go 的 aiStepRun）。
 	aiRun := s.aiStepRun(ctx, merged)
 	res := (&workflow.Executor{}).Execute(ctx, lw, actionRun, shellRun, aiRun, merged, ev.EmitFunc())
+	// 运行已结束：先释放目标，再公布结束（见 settleRun）。
+	release()
 	ev.Done(res.ExitCode, errStr(res.Err), res.Duration)
 	finished = true
 	s.endRun(sess, res.ExitCode, res.Err, res.Outputs)

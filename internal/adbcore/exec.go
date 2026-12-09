@@ -34,10 +34,33 @@ func newCommand(ctx context.Context, req ExecRequest) *exec.Cmd {
 	// 与 RunStreaming 的取消路径一致：杀整组而非只杀直接子进程
 	// （adb 客户端可能已 fork 出子进程，只杀父进程会留下孤儿并卡住管道）。
 	cmd.Cancel = func() error {
+		// 组杀会漏掉取消那一刻正在出世的子进程，它握着管道时 Wait 会一直等到管道关闭。
+		// 只在取消路径上限定这段等待（正常退出仍是读到 EOF 为止），到点由 os/exec 关掉
+		// 管道放行；漏网的孤儿由调用方在命令返回后补杀。os/exec 先调 Cancel 再读 WaitDelay。
+		cmd.WaitDelay = killSettleDelay
 		killGroup(cmd)
 		return nil
 	}
 	return cmd
+}
+
+// killSettleDelay 是组杀之后等命令收尾的时长：正常情况下进程一死命令立刻返回，只有躲过
+// 组杀的孤儿子进程才会让这里等到头，触发补杀（取值与 runner 一致）。
+const killSettleDelay = 500 * time.Millisecond
+
+// cancelKill 是 ctx 取消后的收尾：杀掉整个进程组，再等命令收尾（waitCh）。组杀会漏掉取消
+// 那一刻正在出世的子进程——它留在原来的进程组里，握着管道不松手，waitCh 就一直不来。
+// 没在 killSettleDelay 内收尾就按进程组补杀一次（同 runner.Run）。
+func cancelKill(cmd *exec.Cmd, waitCh <-chan error) {
+	killGroup(cmd)
+	timer := time.NewTimer(killSettleDelay)
+	select {
+	case <-waitCh:
+		timer.Stop()
+	case <-timer.C:
+		killSurvivors(cmd)
+		<-waitCh
+	}
 }
 
 // RunCommand 执行进程并捕获全部 stdout/stderr（超时由 req.Timeout 控制）。
@@ -58,6 +81,8 @@ func RunCommand(ctx context.Context, req ExecRequest) (*ExecResult, error) {
 	err := cmd.Run()
 	duration := time.Since(start)
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		// 组杀漏掉的孤儿子进程还在原来的进程组里，按组补杀，不让它留在后台
+		killSurvivors(cmd)
 		return nil, ctxErr
 	}
 
@@ -95,6 +120,8 @@ func RunCommandWithStdin(ctx context.Context, req ExecRequest, stdin string) (*E
 	err := cmd.Run()
 	duration := time.Since(start)
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		// 同 RunCommand：补杀躲过组杀的孤儿子进程
+		killSurvivors(cmd)
 		return nil, ctxErr
 	}
 
@@ -193,8 +220,7 @@ func RunStreaming(ctx context.Context, req StreamingRequest) (*ExecResult, error
 
 	select {
 	case <-ctx.Done():
-		killGroup(cmd)
-		<-waitCh
+		cancelKill(cmd, waitCh)
 		return nil, ctx.Err()
 	case werr := <-waitCh:
 		exitCode := 0

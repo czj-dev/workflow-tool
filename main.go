@@ -22,9 +22,11 @@ import (
 	_ "workflow-tool/internal/adb/file"
 	_ "workflow-tool/internal/adb/foreground"
 	_ "workflow-tool/internal/adb/input"
+	_ "workflow-tool/internal/adb/interact"
 	_ "workflow-tool/internal/adb/logcat"
 	_ "workflow-tool/internal/adb/package"
 	_ "workflow-tool/internal/adb/scrcpy"
+	_ "workflow-tool/internal/adb/screen"
 )
 
 //go:embed all:frontend/dist

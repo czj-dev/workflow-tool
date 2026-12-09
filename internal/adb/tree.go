@@ -19,6 +19,10 @@ type TreeBounds struct {
 	Bottom int `json:"bottom"`
 }
 
+// Width / Height 是包围盒的像素尺寸（右下开区间，可能为负——调用方自行丢弃）。
+func (b TreeBounds) Width() int  { return b.Right - b.Left }
+func (b TreeBounds) Height() int { return b.Bottom - b.Top }
+
 // TreeNode 是树协议节点：仅 Label 必填。Kind 是类型徽标，前端原样渲染、
 // 无 kind→文案/颜色映射（文件树 dir/file，View 树=class 短名）；Detail 是
 // 弱化补充（大小/属性/截断说明）；Properties 是可选的通用只读属性；Path

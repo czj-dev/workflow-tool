@@ -1,0 +1,28 @@
+id: ui-android-wait-stable
+title: 等界面稳定
+icon: hi:tick
+description: 等画面连续一段时间不再变化（默认 800ms）再交回，交回的那一帧可以当作加载完的画面去读、去点；等到点画面仍在变报 TIMEOUT 并自动截屏留证
+params:
+  - id: TIMEOUT_S
+    label: 最多等几秒
+    type: text
+    default: "15"
+  - id: QUIET_MS
+    label: 静默多久算稳定（毫秒）
+    type: text
+    default: "800"
+    description: 画面连续这么久没变化才算稳定；动画多的页面调大
+  - id: POLL_INTERVAL_S
+    label: 轮询间隔（秒）
+    type: text
+    default: "0.5"
+presets:
+  - name: 默认（最多等 15 秒）
+    values: { TIMEOUT_S: "15", QUIET_MS: "800" }
+  - name: 慢设备（最多等 60 秒）
+    description: 冷启动、加载慢的页面
+    values: { TIMEOUT_S: "60" }
+command:
+  adb:
+    operation: wait-stable
+  timeout: 90s

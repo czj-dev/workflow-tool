@@ -13,7 +13,7 @@
 - **AI 任务**：`ai/` 下的 YAML 把「意图 + 输入」交给 pi（唯一 AI 运行器，OpenAI 兼容端点经用户级 `~/.workflow-tool/auth.json` 三键 `AI_BASE_URL` / `AI_AUTH_KEY` / `AI_MODEL` 配置——设置页「Agent」分类编辑，0600 落盘不随包分发，ADR-0008）执行；聊天式会话页 + 工序轨道面板透出思考与工具调用，历次运行留档可查，支持 `resume` 续接会话，也可作为工作流的一步或被调度定时运行
 - **设备选择器**：adb 设备下拉选择，展开即刷新列表
 - **内置 YAML 编辑器**：CodeMirror 6，Action / Workflow / AI 任务卡片标题直达编辑
-- **adb 域 operation**：install / push 走 PTY 实时进度，input-text 支持中文（ADBKeyboard 输入法广播），foreground-info 前台信息三段展示
+- **adb 域 operation**：install / push 走 PTY 实时进度，input-text 支持中文（ADBKeyboard 输入法广播），foreground-info 前台信息三段展示，读屏 / 触手（按文本点击、滚动查找、等待界面稳定）带结果码，失败自动截屏留证
 - **全局变量**：`config.yaml` 定义跨动作共享变量，`${VAR}` 语法在运行时替换
 - **指令片段**：`fragments.yaml` 存储可复用文本片段，Tag 分类 + 变量展开 + 一键复制
 - **跨平台**：macOS / Windows 单二进制，无运行时依赖
@@ -179,7 +179,7 @@ workflow-tool/
 ├── scripts/            脚本文件（.sh / .ps1）
 ├── internal/
 │   ├── actionrun/      动作 → Runner 构造 + workflow step 回调
-│   ├── adb/            adb 域 operation 子包（package / file / input / logcat / foreground / scrcpy…）
+│   ├── adb/            adb 域 operation 子包（package / file / input / logcat / foreground / screen / interact / scrcpy…）
 │   ├── adbcore/        跨平台进程基座（执行 / PTY / 进程组 / 校验）
 │   ├── ai/             AI 任务 schema / 校验 / 加载
 │   ├── airun/          AI 任务 → AIRunner 构造（输入合并 / 模板展开 / 守则 / pi 初始化 / skill 零拷贝）

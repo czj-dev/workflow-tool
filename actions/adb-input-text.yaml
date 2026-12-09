@@ -1,12 +1,20 @@
 id: adb-input-text
 title: 输入文本
 icon: hi:text
-description: 向设备输入文本；纯英文走 input text，含中文等非 ASCII 经 ADBKeyboard 输入法广播（未安装自动安装内嵌 APK）
+description: 向设备输入文本；纯英文走 input text，含中文等非 ASCII 经 ADBKeyboard 输入法广播（未安装自动安装内嵌 APK）；可选先清空输入框、输完回车提交
 params:
   - id: TEXT
     label: 文本
     type: text
     required: true
+  - id: CLEAR_FIRST
+    label: 先清空输入框
+    type: bool
+    description: 经 ADBKeyboard 清空焦点文本框里已有的内容；输入法不可用时回退为「移到末尾 + 退格 50 次」
+  - id: SUBMIT
+    label: 输完回车
+    type: bool
+    description: 输入成功后按回车提交
   - id: KEEP_IME
     label: 输入后保持 ADBKeyboard 输入法（默认自动恢复原输入法）
     type: bool

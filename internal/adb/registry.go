@@ -28,11 +28,17 @@ type OpContext struct {
 	Params    map[string]any
 	Emit      EmitFunc
 	Timeout   time.Duration
+	// Builtin 是内置变量解析（CURRENT_DATE / CURRENT_TIME / ADB_SERIAL），可空。
+	// 读屏/触手 handler 经它取 CURRENT_TIME 拼接默认文件名。
+	Builtin BuiltinResolver
 
 	// Control 是可选的运行期控制通道（api 层创建、经 ADBRunner 注入；当前仅
 	// logcat-stream 使用，消息类型 logcat.FilterUpdate）。通道从不关闭：运行结束后
 	// 簿记清除引用、GC 回收，因此发送侧必须非阻塞投递（缓冲见 api.controlChanCap）。
 	Control chan any
+
+	// capAt 是 WithCap 给 ctx 加的动作超时 deadline（零值 = 未封顶）。
+	capAt time.Time
 
 	adbPath      string
 	fastbootPath string
@@ -136,6 +142,10 @@ type OpResult struct {
 	Err      error
 	Stdout   string // 可选：供 output 协议/捕获使用
 	Stderr   string
+	// Outputs 可选：handler 产出的结构化结果（如 code / message / elements），由
+	// ADBRunner 合并进 runner.Result.Outputs，进而成为工作流的 step outputs。
+	// exit_code / success 是 runner 定的保留键，写了也会被忽略。
+	Outputs map[string]string
 }
 
 // Handler 处理单个 operation。
@@ -160,7 +170,9 @@ func RegisterOperation(name string, h Handler) {
 	routes[name] = h
 }
 
-func lookupHandler(name string) (Handler, bool) {
+// LookupOperation 按名取已注册的 handler（未注册时 ok=false）。各域的测试经它走真实
+// 登记表调用 handler，不绕开 init() 自登记这一层。
+func LookupOperation(name string) (Handler, bool) {
 	routeMu.RLock()
 	defer routeMu.RUnlock()
 	h, ok := routes[name]

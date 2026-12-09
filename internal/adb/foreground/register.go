@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"workflow-tool/internal/adb"
+	"workflow-tool/internal/adb/uidump"
 	"workflow-tool/internal/adbcore"
 )
 
@@ -58,7 +59,7 @@ func handleForegroundInfo(op *adb.OpContext) adb.OpResult {
 
 	if wantActivity {
 		sections++
-		if dump, err := collectActivity(op); err != nil {
+		if dump, err := ActivityDump(op); err != nil {
 			fail("获取前台 Activity 失败: " + err.Error())
 		} else if a, ok := parseTopActivity(dump); ok {
 			emitSection(formatActivity(a))
@@ -78,9 +79,9 @@ func handleForegroundInfo(op *adb.OpContext) adb.OpResult {
 	}
 	if wantTree {
 		sections++
-		if xmlData, err := collectUITree(op); err != nil {
+		if xmlData, err := uidump.Dump(op); err != nil {
 			fail("获取 View 树失败: " + err.Error())
-		} else if tree, err := parseUITree(xmlData); err != nil {
+		} else if tree, err := uidump.Parse(xmlData); err != nil {
 			fail("解析 uiautomator XML 失败: " + err.Error())
 		} else {
 			if !first {

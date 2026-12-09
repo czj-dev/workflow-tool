@@ -5,7 +5,7 @@
 ## 完整字段参考
 
 ```yaml
-id: my-action                  # 必填，^[a-z0-9-]+$ 全局唯一
+id: my-action                  # 必填，^[a-z0-9-]+$ 全局唯一；首段前缀即分组
 title: 我的动作                 # 必填，按钮/卡片显示文字
 icon: hi:play                  # 可选，hugeicons 图标 key 或 emoji
 color: blue                    # 可选，卡片氛围色：amber | green | cyan | blue | violet（不写按组序循环）
@@ -54,6 +54,8 @@ hmi:                           # 可选，声明动作输出的交互视图
 
 - 格式：`^[a-z0-9-]+$`（小写字母、数字、连字符）
 - 全局唯一，重复 id 加载时报错
+- 首段（第一个 `-` 之前）就是三类页上的分组，其余各段是这张卡自己的名字：`adb-push` 在 ADB 组，`ui-android-tap` 在 UI 组。分组按用途划分，不按实现方式——`ui-android-*` 底层同样走 adb
+- 换组陈列就改 id，并同步引用它的 workflow / 调度；分组没有独立字段
 - 同时用作事件通道名：`action:<id>:output` / `action:<id>:done`
 
 ### command
@@ -254,17 +256,17 @@ Python 脚本更稳的做法是在 wrapper 里加 `-u`（`python3 -u foo.py`）�
 }
 ```
 
-- `defaultExpandAll`：帧级可选布尔值；`true` 时初始展开全部节点，省略或 `false` 时默认展开两层。`foreground-info` 的 View 树和 `list-files` 文件树设为 `true`，其他树即使带属性也不自动全展开
+- `defaultExpandAll`：帧级可选布尔值；`true` 时初始展开全部节点，省略或 `false` 时默认展开两层。`foreground-info` 的 View 树、`list-files` 文件树、`read-screen` / `find-elements` 的元素树设为 `true`，其他树即使带属性也不自动全展开
 - `label`：节点身份（文件名 / View 树的文本、content-desc、resource-id 或 class）
 - `kind`：类型徽标，前端**原样渲染、无 kind→文案/颜色映射**（设备文件树 `dir`/`file`/`symlink`/`other`，View 树=具体 class 短名）；配色只按结构：容器=主题色、叶子=灰
 - `detail`：弱化补充（大小 / bounds / 截断说明），块内搜索时与 label 一起参与匹配
-- `path`：叶子点击复制的完整路径；缺省时前端回退根到叶 label 面包屑（`/` 连接）
+- `path`：叶子点击复制的完整路径；缺省时前端回退根到叶 label 面包屑（`/` 连接）。`read-screen` / `find-elements` 元素树的叶子 `path` 是该元素的可见中心坐标 `cx,cy`，复制后可直接填进点击类动作的 `X` / `Y`
 - `children`：空即叶子
 - `properties`：可选的通用只读属性对象。字符串空值省略，布尔值保留显式 `false`；对象值按 key/value 递归展示。`foreground-info` 的 View 树使用 `class`、`text`、`content-desc`、`resource-id`、`package`、`index`、`drawing-order`、`bounds` 以及主要交互状态字段；`bounds` 为 `{left, top, right, bottom}`。
 
 树块交互：省略 `defaultExpandAll` 时默认展开 2 层；设置为 `true` 的帧（如 View 树、设备文件树）默认展开全部节点；非叶子行点击折叠/展开子树，「折叠/展开」按钮改全局深度；属性面板默认折叠，不参与树层级、搜索或复制文本；块内搜索命中 label 或 detail（命中+祖先保留，仅 detail 命中的行降透明）；叶子默认复制 `path` 并弹 toast；声明 `hmi.tree.click` 后，叶子改为运行其 `action`，并将 `params` 里的 `${{ node.path }}`、`${{ params.ZIP_NAME }}` 等表达式按当前节点和生成该帧的本次 action 参数求值。映射仅传显式列出的参数，目标 action 未映射的参数由其自身默认值处理；求值失败留在树页提示错误，成功运行切至目标 action 的独立输出页；**目标 action 与出树 action 相同（自指）时**，不改切独立页——保留树帧与既有输出，本次运行的输出**追加到树帧下方**，行首以批次头（条目数 + 时间）标记批次边界，多次点击逐批累积（脚本自身的幂等与并发负责防重）。再声明 `click.multi: true` 可开启勾选多选：每行前多出 checkbox，目录勾选即整棵子树全选/取消（部分选中呈半选态），行点击行为不变（仍是立即运行单个）；树底出现「下载选中 (N)」按钮，把全部选中叶子作为一次目标 action 运行——此时 `params` 表达式改用 `${{ nodes.paths }}`（选中叶子的 `path` 按树序换行拼接，`node.*` 不可用），而单击叶子时同一表达式求值为该节点单个 `path`，因此一套 `${{ nodes.paths }}` 映射可同时服务两种触发；未声明 `multi` 的树不渲染 checkbox 与批量按钮，行为零改动，接收方参数建议 `textarea` 类型、脚本按行切分（单值兼容）。目录行点击始终只折叠/展开；同一动作输出的所有树共用此规则。workflow 引用该 action 的 step 也读取此声明，内联 `run` 无 action HMI。深层树可横向滚动查看完整缩进。`MaxTreeNodes=5000` 是数据源可选用的截断工具，并非树帧发送器的全局硬限制；设备文件列表不设置节点数上限，由扫描时限控制。
 
-adb 域（`list-files`、`foreground-info` 的 View 树）不经协议行——Go 侧直接构造同构帧以 `stream: "tree"` 发射；script/run 动作用 `##[tree` 协议行进入同一通道：
+adb 域（`list-files`、`foreground-info` 的 View 树、`read-screen` / `find-elements` 的元素树）不经协议行——Go 侧直接构造同构帧以 `stream: "tree"` 发射；script/run 动作用 `##[tree` 协议行进入同一通道：
 
 ```python
 # 单行紧凑 JSON；ensure_ascii=False 保住中文可读性（scripts/spm-download.py 浏览模式）
@@ -273,7 +275,7 @@ print("##[tree " + json.dumps(frame, ensure_ascii=False, separators=(",", ":")) 
 
 ## adb 域形态（command.adb）
 
-`shell`/`script` 之外，`command.adb` 是第三种执行形态，调用内置 **ADBRunner**，按 `operation` 分发到原生 Go 封装的 adb 域服务（包管理 / logcat / 文件传输 / scrcpy / 输入 / 前台信息）。相比裸 `adb shell`，它提供：设备 serial 自动解析、二进制路径探测、进度/取消、结构化过滤，且无需手写脚本。
+`shell`/`script` 之外，`command.adb` 是第三种执行形态，调用内置 **ADBRunner**，按 `operation` 分发到原生 Go 封装的 adb 域服务（包管理 / logcat / 文件传输 / scrcpy / 输入 / 前台信息 / 读屏 / 触手）。相比裸 `adb shell`，它提供：设备 serial 自动解析、二进制路径探测、进度/取消、结构化过滤，且无需手写脚本。
 
 ```yaml
 command:
@@ -352,13 +354,98 @@ command:
 
 | operation | params | 说明 |
 |---|---|---|
-| `input-text` | `TEXT`(text,必填)、`KEEP_IME`(bool) | 纯 ASCII 走 `input text`（空格转 `%s`）；含中文/emoji/换行走 ADBKeyboard 输入法广播（检测 `com.android.adbkeyboard`，**未安装则自动安装内嵌 APK** → `ime enable`/`ime set` 切到 `.AdbIME` → `am broadcast -a ADB_INPUT_B64 --es msg <base64>`，base64 规避空格/引号/非 ASCII 转义）；输入后默认恢复原输入法，`KEEP_IME=true` 时保留 ADBKeyboard 便于连续输入 |
+| `input-text` | `TEXT`(text,必填)、`CLEAR_FIRST`(bool)、`SUBMIT`(bool)、`KEEP_IME`(bool) | 纯 ASCII 走 `input text`（空格转 `%s`）；含中文/emoji/换行走 ADBKeyboard 输入法广播（检测 `com.android.adbkeyboard`，**未安装则自动安装内嵌 APK** → `ime enable`/`ime set` 切到 `.AdbIME` → `am broadcast -a ADB_INPUT_B64 --es msg <base64>`，base64 规避空格/引号/非 ASCII 转义）；输入后默认恢复原输入法，`KEEP_IME=true` 时保留 ADBKeyboard 便于连续输入。`CLEAR_FIRST=true` 先清空焦点文本框再输入（经 ADBKeyboard 的 `ADB_CLEAR_TEXT`，纯 ASCII 文本也因此走输入法；输入法起不来时回退「`MOVE_END` + 50 次 `DEL`」再 `input text`，比输入法慢，并在输出里注明）。`SUBMIT=true` 在输入成功后 `input keyevent 66` 回车提交——走输入法时回车排在恢复原输入法之后，按用户平时的输入法提交 |
+
+`input-text` 的内嵌输入法 APK 在个别车机上会被厂商安装器拒绝（实测一台 Vecentek 车机报 `INSTALL_FAILED_INVALID_APK: … failed to verify apk file name`），先跑一遍 `xdzs-device-init` 再试。
 
 **前台信息（1）**
 
 | operation | params | 说明 |
 |---|---|---|
 | `foreground-info` | `ACTIVITY`(bool,默认 true)、`WINDOWS`(bool,默认 true)、`VIEW_TREE`(bool,默认 true) | 一次输出三段：前台 Activity（`topResumedActivity`）、焦点窗口（`dumpsys window displays` 按 display 分组的 `mCurrentFocus`/`mFocusedApp` 等摘要）、View 树（`uiautomator dump` 无障碍树，以 `stream: "tree"` 树块渲染——折叠/搜索/叶子复制见「输出协议」章节）。段级失败仅 warning 不影响其余段，全失败才非 0；仅支持 Android 10+ 字段格式 |
+
+**读屏（2）**
+
+| operation | params | 说明 |
+|---|---|---|
+| `read-screen` | `VIEWPORT_ONLY`(bool)、`INTERACTIVE_ONLY`(bool)、`SCREENSHOT`(bool)、`OUTPUT_PATH`(path,可选) | 读一帧屏幕：无障碍树去噪拍平成扁平元素列表，写进 outputs 并渲染成元素树（默认展开全部）；带前台包名与屏幕尺寸。空屏幕也是成功（0 个元素，不发树块） |
+| `find-elements` | `TEXT`、`EXACT`(bool)、`CLICKABLE`、`EDITABLE`（三态）、`INDEX`(默认 1) | 读一帧并按条件匹配，输出命中数与目标中心坐标；零命中 → `TARGET_NOT_FOUND` |
+
+读屏类的行为契约：
+
+- **去噪**：剔除零宽高、完全在屏幕外、`visible-to-user=false` 的节点，以及没有文本的装饰容器，只保留「有文本」或「可点击 / 可输入 / 可滚动」的元素；`bounds` 裁剪到屏幕内，中心取可见部分的中心（半露出的元素也点得到）。屏幕尺寸取 dump 根节点的包围盒，取不到再回退 `wm size`。
+- **收缩输出**：`VIEWPORT_ONLY=true` 再剔除部分露出屏幕的元素；`INTERACTIVE_ONLY=true` 只留可点击 / 可输入（class 以 `EditText` 结尾）/ 可滚动的元素。
+- **输出上限**：一次最多输出 500 个元素，超限只截断输出（树块末尾追加标记节点、`truncated=true`），`element_count` 仍是真实总数。
+- **匹配**（`find-elements`，条件之间是「且」）：默认区分大小写的包含匹配，`EXACT=true` 为去首尾空白后全等；`TEXT` 留空则不按文本过滤。`CLICKABLE` / `EDITABLE` 是三态：留空或 `any` 不过滤，`true` / `false` 表示必须可点击（可输入）/ 必须不可——所以动作卡上它们是三选一下拉而不是开关（开关关掉发的是 `false`）。`INDEX` 从 1 起指定第几个命中作为目标，越界 → `INVALID_PARAM`。
+- **截图**（`read-screen` 的 `SCREENSHOT=true`）：顺带截屏留档，路径写进 `screenshot_path`。落盘位置依次是 `OUTPUT_PATH`（显式文件路径，所在目录不存在算失败，不擅自创建）→ 全局配置 `OUTPUT_DIR` 下的 `screenshot-<CURRENT_TIME>.png`（目录不存在则创建）→ 都没有则落系统临时目录。截到整屏纯色（受保护页面 FLAG_SECURE / 熄屏）不算失败：屏幕已经读到，读屏照常成功、降级为仅节点摘要——没有 `screenshot_path`、不留文件，原因在 `message` 里注明并作为一行警告输出。`screencap` 失败或写不出文件 → `SCREENSHOT_FAILED`（不留文件，已读到的元素摘要仍随 outputs 带出）。
+
+**触手（6）**
+
+| operation | params | 说明 |
+|---|---|---|
+| `tap` | `X`、`Y`(必填，像素)、`DURATION_MS`(可选) | 点一下（`input tap X Y`）；给了 `DURATION_MS` 则是长按（原地按住这么久再松开） |
+| `tap-text` | `TEXT`(必填)、`EXACT`(bool)、`INDEX`、`TIMEOUT_S`(默认 5)、`POLL_INTERVAL_S`(默认 0.5) | 在时限内轮询读屏，等到匹配的元素就点它的**可见中心**；命中多个又没给 `INDEX` → `AMBIGUOUS_TARGET`（不点）；到点仍没有 → `TIMEOUT`；一轮都没读成 → `ADB_ERROR` |
+| `swipe` | `X1`、`Y1`、`X2`、`Y2`(必填，像素)、`DURATION_MS`(默认 300)、`WAIT_AFTER_MS`(默认 0) | `input swipe X1 Y1 X2 Y2 DURATION_MS`；`WAIT_AFTER_MS` 是滑完再交回的时间，给界面安定留余量 |
+| `scroll` | `DIRECTION`(必填：`down` / `up` / `left` / `right`)、`DISTANCE_RATIO`(默认 0.5，夹到 0.05–0.8)、`DURATION_MS`(默认 300)、`WAIT_AFTER_MS`(默认 400) | 手指滑动一次，行程 = 占比 × 视口对应边长；`DIRECTION` 说的是**页面内容往哪边走**（`down` = 看下面的内容 = 手指上滑） |
+| `press-key` | `KEYCODE`(必填) | 具名键或 Android 键码数字，见下方具名键表；未知键名 → `INVALID_PARAM` |
+| `launch-app` | `PACKAGE`(必填) | `pm path` 预检（没装 → `TARGET_NOT_FOUND`），再经 monkey 拉起启动入口，不用预知 Activity 名；没有可启动的入口（无 Launcher Activity）→ `TARGET_NOT_FOUND` |
+
+**等待与滚动查找（4）**
+
+| operation | params | 说明 |
+|---|---|---|
+| `wait-for-text` | `TEXT`(必填)、`EXACT`(bool)、`TIMEOUT_S`(默认 20)、`POLL_INTERVAL_S`(默认 0.5) | 只等不点：文本出现即交回。问的是「出现了没」，匹配到多处也算等到（目标取第一个）——与 `tap-text` 的「必须唯一」不同，点下去之前才需要分清点哪个 |
+| `wait-for-app` | `PACKAGE`(必填)、`TIMEOUT_S`(默认 20)、`POLL_INTERVAL_S`(默认 0.5) | 等应用到前台：任何一块屏的前台属于它即算（多屏车机应用可能起在副屏），判定来源同 `foreground-info`；到点没来 → `TIMEOUT`，原因点名最后一轮的前台应用，方便看出卡在哪个应用里 |
+| `wait-stable` | `TIMEOUT_S`(默认 15)、`QUIET_MS`(默认 800)、`POLL_INTERVAL_S`(默认 0.5) | 等画面连续 `QUIET_MS` 不再变化才交回（至少两帧相同），交回的那一帧可以当作加载完的画面去读、去点；全程空树（屏幕上没有可感知的元素）不算稳定；到点 → `TIMEOUT`，原因说明是一直在变、刚静止没多久，还是一直空树 |
+| `scroll-until` | `DIRECTION`(必填，取值同 `scroll`)、`TARGET_TEXT`、`MAX_SWIPES`(默认 10)、`DISTANCE_RATIO`(默认 0.5)、`DURATION_MS`(默认 300)、`WAIT_AFTER_SWIPE_MS`(默认 400) | 边滚动边读屏：给了 `TARGET_TEXT` 是滚到它出现（命中即停，输出它的中心坐标）；不给是滚到边（滑过之后相邻两帧画面相同）；滑满 `MAX_SWIPES` 仍没达成 → `TIMEOUT`，原因带已滑次数。读屏失败的那一轮不滑（看不清画面就滑是盲滑），连续 3 轮读不成 → `ADB_ERROR` |
+
+**具名键**（`press-key` 的 `KEYCODE`）：不区分大小写，可带 `KEYCODE_` 前缀；括号里是键码。纯数字一律按键码解释——`3` 是 HOME 的键码，不是数字键 3；表里没有的按键直接填键码。
+
+| 分组 | 具名键（键码） |
+|---|---|
+| 导航 | `back`（4）、`home`（3）、`menu`（82）、`dpad_up`（19）、`dpad_down`（20）、`dpad_left`（21）、`dpad_right`（22）、`dpad_center`（23）、`app_switch`（187）、`assist`（219）、`search`（84）、`notification`（83） |
+| 编辑 | `tab`（61）、`space`（62）、`enter`（66）、`del`（67）、`forward_del`（112）、`escape`（111）、`move_home`（122）、`move_end`（123）、`page_up`（92）、`page_down`（93）、`insert`（124）、`clear`（28）、`cut`（277）、`copy`（278）、`paste`（279） |
+| 修饰键 | `shift_left`（59）、`shift_right`（60）、`alt_left`（57）、`alt_right`（58）、`ctrl_left`（113）、`ctrl_right`（114）、`sym`（63）、`caps_lock`（115） |
+| 音量与媒体 | `volume_up`（24）、`volume_down`（25）、`volume_mute`（164）、`mute`（91）、`media_play`（126）、`media_pause`（127）、`media_play_pause`（85）、`media_stop`（86）、`media_next`（87）、`media_previous`（88）、`media_rewind`（89）、`media_fast_forward`（90）、`media_record`（130） |
+| 系统 | `power`（26）、`sleep`（223）、`wakeup`（224）、`camera`（27）、`call`（5）、`endcall`（6）、`brightness_up`（221）、`brightness_down`（220）、`settings`（176）、`language_switch`（204）、`voice_assist`（231） |
+| 字母与符号 | `a`（29）、`b`（30）、`c`（31）、`d`（32）、`e`（33）、`f`（34）、`g`（35）、`h`（36）、`i`（37）、`j`（38）、`k`（39）、`l`（40）、`m`（41）、`n`（42）、`o`（43）、`p`（44）、`q`（45）、`r`（46）、`s`（47）、`t`（48）、`u`（49）、`v`（50）、`w`（51）、`x`（52）、`y`（53）、`z`（54）、`star`（17）、`pound`（18）、`comma`（55）、`period`（56）、`minus`（69）、`equals`（70）、`plus`（81） |
+
+触手类的行为契约：
+
+- **等的是元素，不是固定时间**：`tap-text`、`wait-for-text` 在 `TIMEOUT_S` 内按 `POLL_INTERVAL_S` 轮询读屏，匹配规则同 `find-elements`（默认包含匹配，`EXACT=true` 精确匹配）；等待类默认等得比 `tap-text` 的 5 秒久（页面加载、应用启动都慢）。单轮读屏失败不算结论（启动动画期间 uiautomator 拿不到 idle 很常见），下一轮重来；一轮都没读成才是 `ADB_ERROR`，原因带最后一次真正读到的失败。每轮发一行进度（原地刷新），失败时 stderr 只有一行可读原因。
+- **时限封顶**：`TIMEOUT_S` 比动作的 `command.timeout` 长时以动作为准——结果码仍是 `TIMEOUT`，退出码沿用既有超时语义（-1），原因注明是动作超时先到期；单轮读屏卡住也不会把等待拖过 `TIMEOUT_S`。所以动作卡的 `command.timeout` 要比默认 `TIMEOUT_S` 留出余量（`ui-android-wait-stable` 的 90s 是给「慢设备」预设的 60 秒留的）。
+- **手势方向**：`scroll` 的 `DIRECTION` 是页面内容的前进方向，手指反向滑；`swipe` 是显式起止坐标，手指方向即坐标方向。滚动行程按视口比例换算，视口取读屏根节点的包围盒，取不到回退 `wm size`，所以同一份参数在不同分辨率上比例一致。
+- **滑完再读**：`scroll-until` 每滑一次先等 `WAIT_AFTER_SWIPE_MS` 再读屏——列表的惯性滚动与重绘没结束就读，读到的是半路画面，会把还没停稳的误判成「到边」。
+- **失败留证**：触手、等待、滚动查找类遇 `TARGET_NOT_FOUND` / `TIMEOUT` / `ADB_ERROR` 时自动截一张现场图，路径写进 `screenshot_path`，原因行后面附一句注明（`现场截图：<路径>`）。落盘位置与 `read-screen` 的截图同一条链：`OUTPUT_PATH` 参数（显式文件路径）→ 全局配置 `OUTPUT_DIR` 下的 `screenshot-<CURRENT_TIME>.png` → 系统临时目录。留证是尽力而为，绝不盖住主结果码：截不成、截到整屏纯色（受保护页面 FLAG_SECURE / 熄屏，纯色文件不留）、留证的 10 秒时限先到 → `screenshot_path` 留空、原因里注明为什么没留。参数错误、命中歧义、设备离线说的是指令本身的问题，不留证；用户取消也不留。失败时还尽力带出最后一帧的元素摘要（`elements`），方便看出屏幕上当时有什么。
+- **坐标接着用**：`tap` 的 `X` / `Y` 可以直接引用上一步的输出（`X: ${{ steps.find.outputs.target_x }}`）；`tap-text`、`find-elements`、`wait-for-text` 与找到文本的 `scroll-until` 成功时都会给出 `target_x` / `target_y`。完整的接法见 [workflow.md 的滚动查找样例](workflow.md#滚动查找在列表里找到条目再点它)，以及仓库里的 `workflows/xdzs-phonelink-inject.yaml`。
+
+### 结果码与结构化 outputs
+
+读屏 / 触手类 operation 除了逐行输出，还由 Go 侧直接产出结构化 step outputs（不经 `##[output` 文本协议行，坐标、含空格的文本、路径都不会被转义或截断），后续步骤用 `${{ steps.<id>.outputs.<key> }}` 引用，`if` 里按 `steps.<id>.outputs.code == 'TARGET_NOT_FOUND'` 这类写法分支。公共键：
+
+| key | 含义 |
+|---|---|
+| `code` | 结果码：`OK` / `DEVICE_OFFLINE` / `ADB_ERROR` / `TARGET_NOT_FOUND` / `AMBIGUOUS_TARGET` / `TIMEOUT` / `SCREENSHOT_FAILED` / `INVALID_PARAM` |
+| `message` | 一行可读结论（失败时 stderr 也只有这一行） |
+| `elements` | 元素数组，单行紧凑 JSON，没有元素时是 `[]`，字段见下；读过屏的 operation 才有这个键 |
+
+- 结果码归类：参数缺失或非法是 `INVALID_PARAM`；adb 报错文本含 offline / device not found / unauthorized / no devices 归 `DEVICE_OFFLINE`（没选到可用设备同样是它，但那是 runner 级早失败，退出码沿用既有的 -1），其余 adb 命令失败归 `ADB_ERROR`。
+- 退出码：`INVALID_PARAM` 为 2，其余非 `OK` 为 1；用户取消与动作超时（`command.timeout`）沿用既有语义（-1）。
+- 元素字段（字段名即契约）：`id`（`el_01` 起的前序短编号）、`text`（`text` 为空取 `content-desc`，去首尾空白；空则省略该键）、`resource_id`（空则省略）、`class_name`（class 短名，如 `Button`）、`bounds`（`x,y,w,h` 与可见中心 `cx,cy`）、`clickable` / `editable` / `scrollable`、`source`（本期恒为 `a11y`）、`confidence`（无障碍节点恒为 1）。
+
+各 operation 另有自己的键（`swipe`、`scroll`、`launch-app`、`wait-for-app` 没有专属键，只有 `code` 与 `message`）：
+
+| operation | 专属键 |
+|---|---|
+| `read-screen` | `width` / `height` / `package_name` / `element_count` / `truncated`（开了 `SCREENSHOT` 且截图留成才有 `screenshot_path`；截到整屏纯色时没有这个键，读屏仍是成功） |
+| `find-elements` | `matched_count`、`target_id` / `target_text` / `target_x` / `target_y`（`INDEX` 指定的那个命中，默认首个）、`truncated`；零命中时 `matched_count=0`、`elements=[]` |
+| `tap` | `target_x` / `target_y` |
+| `tap-text`、`wait-for-text` | `matched_count`、`elements`（全部命中）与 `target_id` / `target_text` / `target_x` / `target_y`（定下的那个元素，失败时没有） |
+| `wait-stable` | `elements`（稳定下来的那一帧） |
+| `scroll-until` | `swipes`；滚到文本时再带 `matched_count`、`elements` 与 `target_id` / `target_text` / `target_x` / `target_y` |
+| `press-key` | `keycode`（解析出的键码） |
+
+`tap-text`、`wait-for-text` 失败时 `elements` 换成最后一帧的元素摘要；留证的失败另带 `screenshot_path`（没留成时是空串，原因在 `message` 里）。
 
 `scrcpy-start` / `scrcpy-record-start` 的投屏选项（均为可选，整数类空=不传）：
 
@@ -493,26 +580,33 @@ command:
 
 ### 带参数 + 预设
 
+`adb-keyevent` 的现成写法：参数只有 `KEYCODE`，预设是一整套常用按键。双击预设 / 点卡片上的 preset chip 是**只带预设值直接运行**，所以预设要把必填参数给全。
+
 ```yaml
 id: adb-keyevent
 title: 模拟按键
 icon: hi:flash
-description: 模拟设备按键（input keyevent），常用键见预设
+description: 模拟设备按键（input keyevent）；填具名键（back / home / enter …）或 Android 键码数字，常用键见预设
 params:
   - id: KEYCODE
-    label: KEYCODE（数字）
+    label: 按键
     type: text
     required: true
-    default: "3"
+    default: home
 presets:
-  - name: HOME（3）
-    values: { KEYCODE: "3" }
-  - name: BACK（4）
-    values: { KEYCODE: "4" }
+  - name: HOME
+    values: { KEYCODE: home }
+  - name: BACK
+    values: { KEYCODE: back }
+  - name: 音量+
+    values: { KEYCODE: volume_up }
 command:
-  run: adb shell input keyevent "${KEYCODE}"
+  adb:
+    operation: press-key
   timeout: 30s
 ```
+
+触手与等待类 operation 的完整契约见上方「[operation 与 params 契约](#operation-与-params-契约)」。
 
 ### 带条件逻辑
 
