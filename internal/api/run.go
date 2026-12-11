@@ -63,10 +63,13 @@ func (s *Service) runAction(id string, params map[string]any, source *runSource)
 // mergeGlobalAndParams 持锁快照 global、经 runner.ResolveGlobal 解到终值后委托
 // actionrun.MergeParams（合并单一真相源）。config 层的嵌套引用（OUTPUT_DIR: ${DOCS}/docs）
 // 在这里闭环；用户参数保持数据语义不参与解析（见 runner.ResolveGlobal 的分层说明）。
+// 值不是 ${VAR} 模板的键（airun.ConfigValueVerbatim，即 AI_HEADERS）不进变量层：它只供
+// AI 运行读取（airun.Build 从原始 config 取），留在变量层的话每跑一次动作都会被当成
+// 模板再过一遍 Expand，里面的 ${VAR} 白报一轮「未定义」。
 func (s *Service) mergeGlobalAndParams(ctx context.Context, params map[string]any) map[string]any {
 	s.gMu.Lock()
 	defer s.gMu.Unlock()
-	return actionrun.MergeParams(runner.ResolveGlobal(ctx, s.global, s.builtins), params)
+	return actionrun.MergeParams(runner.ResolveGlobalExcept(ctx, s.global, s.builtins, airun.ConfigValueVerbatim), params)
 }
 
 // decodeLiteralParams 校验树点击传来的字面值包装，仅接受单键对象。

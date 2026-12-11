@@ -80,8 +80,10 @@ func loadEnv(baseDir string) *env {
 // merge 合并全局配置与参数（参数覆盖同名全局）：global 先经 runner.ResolveGlobal
 // 解到终值（config 层嵌套引用在此闭环，与 api.mergeGlobalAndParams 同语义），
 // 再委托 actionrun.MergeParams 单一真相源。用户参数保持数据语义不参与解析。
+// 值不是 ${VAR} 模板的键（airun.ConfigValueVerbatim，即 AI_HEADERS）不进变量层，
+// 理由同 api.mergeGlobalAndParams。
 func (e *env) merge(ctx context.Context, params map[string]any) map[string]any {
-	return actionrun.MergeParams(runner.ResolveGlobal(ctx, e.global, e.builtins), params)
+	return actionrun.MergeParams(runner.ResolveGlobalExcept(ctx, e.global, e.builtins, airun.ConfigValueVerbatim), params)
 }
 
 // target 是 id 解析结果：命中的是 action、workflow 还是 AI 任务。

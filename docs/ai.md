@@ -171,7 +171,7 @@ Agent 进程的工作目录，模板。不写或展开后为空 = 应用目录�
 查找顺序（先命中先用）：
 
 1. **本次输入**（已声明参数的终值）
-2. **全局配置**（`config.yaml` 键值对，已并入 `auth.json` 的非空配置。`AI_AUTH_KEY` 除外，见「运行机制」）
+2. **全局配置**（`config.yaml` 键值对，已并入 `auth.json` 的非空配置。`AI_AUTH_KEY` 与 `AI_HEADERS` 除外，见「运行机制」）
 3. **内置变量**（`CURRENT_DATE` / `CURRENT_TIME` / `ADB_SERIAL`，见 [action.md](action.md) 的「内置变量」）
 4. **环境变量**（应用进程自己的环境）
 
@@ -234,7 +234,8 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
 - **存放**在 `~/.workflow-tool/auth.json`，JSON 对象的键名沿用上表。以 0600 权限原子写入（临时文件 + rename），根目录可用环境变量 `WORKFLOW_TOOL_USER_HOME` 覆盖。文件缺失视为配置全空，内容损坏则构造早失败
 - **编辑**时在设置页「Agent」分类填写（密钥为密码框），保存即落盘；同一应用实例内的并发保存会串行读合并写，保留文件里的未知键，但未知键不返回前端，也不参与 AI 模板展开或运行环境注入。也可以直接编辑文件，每次运行都会重新读取
 - **合并与回退**时，仅 `auth.json` 上表四个已知键的非空值覆盖 `config.yaml` 同名键。`config.yaml` 里的非空 Agent 配置会在每次运行时触发迁移提示（BuildWarning）。`SUBAGENT_MODEL` 在用户级留空时回退到 `config.yaml`，两处均为空时默认使用父会话模型。合并后缺少任一必填键则构造早失败（见「运行机制」#2）
-- **`AI_PI_BIN`** 仍在 `config.yaml` 中配置
+- **`AI_PI_BIN`** 与 **`AI_HEADERS`**（自定义请求头）仍在 `config.yaml` 中配置
+- **自定义请求头**（如网关要求的 `comate_custom_header`）不是 Agent 键：不迁往 `auth.json`，也不触发迁移提示。写在 `config.yaml` 的 `AI_HEADERS` 里（推荐），或资源源 `pi-agent/models.json` 的 `workflow-tool` provider 的 `headers` 下（随包发布的默认值），见「运行机制」第 5 条
 
 ## 运行机制
 
@@ -250,6 +251,40 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
 
 4. **不经 shell**：系统提示是独立 argv，提示词写入子进程 stdin——多行、引号、`$` 零转义风险。
 5. **hermetic**：应用目录下的 `pi-agent/` 是扩展、代理定义和外部 provider 配置的资源源目录，pi 通过每次运行独立创建的 `pi-agent/.run-*` 快照读取配置（用户自己的 `~/.pi` 不生效）。构造层把资源复制到运行快照，并在其中原子写入本次运行的 `models.json`，为 `workflow-tool` provider 注册 `AI_MODEL` 和可选的同 provider 子代理模型 ID，重复时只注册一次，同时保留资源源目录里的其他 provider 和根字段。运行结束后删除快照。外部 provider 的模型和凭据由 pi 自行解析。`apiKey` 只写 `${AI_AUTH_KEY}` 插值字面量，请求时 pi 从子进程环境变量解析。会话存 `pi-sessions/`（`--session-dir`），Unix 上每次构造都会将该目录权限设为 0700（包括已有目录）。子进程环境变量按继承的应用进程环境 < `config.yaml` 全部键（含从 `auth.json` 并入的配置）+ 已声明参数 < 任务 `env` 的顺序覆盖（作为工作流步骤时再叠 workflow `env` < step `env`）。pi 专用变量最后注入，其中 `SUBAGENT_MODEL` 使用构造层解析后的模型引用。保留运行参数不进入环境变量。`AI_AUTH_KEY` 只出现在子进程环境里，不进提示词模板的查找源（防泄漏）。
+
+   **自定义请求头有两个来源**，两处的值都原样注入快照、由 pi 在请求时解析，同名（不分大小写）以 `AI_HEADERS` 为准：
+
+   - `config.yaml` 的 `AI_HEADERS`：用户自己配置的请求头，名字和值都由配置指定（推荐写这里）
+   - 资源源 `pi-agent/models.json` 的 `providers.workflow-tool.headers`（请求头名 → 字符串值）：随包发布的默认请求头
+
+   `workflow-tool` provider 的 `baseUrl` / `api` / `apiKey` / `models` 每次运行都按当前配置重新生成，只有 `headers` 来自这两个来源。`AI_HEADERS` 的值是一个 JSON 对象的字符串（请求头名 → 值）：`config.yaml` 是扁平的键值表，整段写成一行时外层用单引号包住，条目多时用 YAML 折叠块。两种写法二选一：
+
+   ```yaml
+   # 一行写法：值里出现单引号时写两个（''）
+   AI_HEADERS: '{"comate_custom_header":{"agentId":"ducc:user:${DUCC_ID}","source":"ducc"},"X-Client":"workflow-tool"}'
+
+   # 多行写法：折叠块里 JSON 的双引号和反斜杠都照写
+   AI_HEADERS: >-
+     {
+       "comate_custom_header": {"agentId": "ducc:user:${DUCC_ID}", "source": "ducc"},
+       "X-Client": "workflow-tool"
+     }
+   ```
+
+   - **值是 JSON 字符串时原样使用**，由 pi 在请求时解析，写法同 `apiKey`：
+     - 字面量原样发送（`$$` 表示字面量 `$`，`$!` 表示字面量 `!`）
+     - `$VAR` / `${VAR}` 取 pi 子进程的环境变量，可以内嵌在文本里（如 `token=${MY_TOKEN}`）。环境变量的构成与覆盖顺序见上：`config.yaml` 键、已声明参数、任务 `env`，作为工作流步骤时还有 workflow `env` 与 step `env`。变量不存在或为空都算取不到
+     - 以 `!` 开头是 shell 命令：执行并取 stdout（超时 10 秒）。需要保密或每次都变的值走 `${VAR}` 或 `!command`，不把明文留在配置文件里
+   - `${VAR}` 取不到时 pi 启动即失败、不发请求，报 `API key auth failed … Failed to resolve provider "workflow-tool" header "<请求头名>" from environment variable: <VAR>`——这是 pi 的通用文案，原因在请求头而不是密钥
+   - `!command` 执行失败或没有输出时同理，报错同样以 `Failed to resolve` 开头并带请求头名
+   - **值是对象、数组、数字、布尔时序列化成 JSON 文本当值**：`comate_custom_header` 这类值本身是 JSON 的请求头直接写对象。资源源 `models.json` 的 `headers` 只接受字符串，那里要先自己序列化，或整段放进环境变量后写 `${VAR}`
+   - **`${VAR}` 不由 workflow-tool 展开**，内置变量因此取不到：要在值里用当天日期，先落成环境变量再引用——`config.yaml` 里写 `TODAY: ${CURRENT_DATE}`（或写在任务 `env` 里），请求头里引用 `${TODAY}`
+   - **`AI_HEADERS` 不是变量**：它的值不参与 `config.yaml` 的引用解析，也不能被引用——别的配置值、动作或 AI 任务模板里写 `${AI_HEADERS}` 保留字面量并记 warning。它只供 AI 运行读取，不影响动作与工作流
+   - **字符范围**：值里的字符须在 Latin-1 范围内（码点 ≤ U+00FF：`é` 可以，中文、emoji 不行），且不能含换行或 NUL；范围内的非 ASCII 字符按 UTF-8 字节发送。中文等需要先自行编码（如 Base64 或 URL 编码）
+   - **构造早失败**（退出码 -1，发生在进程启动前，不留运行目录）的情形：`AI_HEADERS` 不是 JSON 对象、值为 `null`、请求头名不合法（只能是 HTTP token：字母、数字与 `` !#$%&'*+-.^_`|~ ``）、两个请求头名仅大小写不同、值含换行 / NUL / Latin-1 范围外的字符。报错以 `config.yaml AI_HEADERS` 开头并带请求头名。`!command` 的输出和 `${VAR}` 取到的值此时看不到，由 pi 在请求时校验
+   - **不要写成 YAML 映射**（去掉外层引号、直接缩进写键值对）：`config.yaml` 的值只能是字符串，这样写会让整个 `config.yaml` 加载失败，而且目前没有任何报错——所有配置键一起失效，请求头也不会发出去。外层也尽量别用双引号：YAML 会先吃掉一层反斜杠转义
+   - 没写 `AI_HEADERS`（或只有空白、空对象 `{}`）时只用资源源的 `headers`，行为与之前一致。资源源的 `headers` 不是对象、某个值不是字符串，或违反上面的请求头名 / 字符规则时同样构造早失败，报错以 `models.json providers.workflow-tool.headers` 开头
+
 6. **超时**：任务自己的 `timeout`。超时终止进程，运行失败：「AI 运行超时（上限 …），进程已终止；可用 resume 续接该会话重跑」。
 7. **退出码与失败判定**：pi 的模型层失败不产生非零退出码——exit 0 但流内 `stopReason` 为 error / aborted（或 agent 中止）判失败，ExitCode 记 -1、原因文案推到 stderr；进程自身错误（启动失败 / 超时 / 取消）优先于流内判定；构造阶段失败为 -1。pi 自带的最多 3 次内部重试不影响该判定。
 
@@ -481,8 +516,9 @@ AI 任务曾是动作的第四种执行形态 `command.llm`，现已整体独立
 - 新增任务：在 `ai/` 新建 YAML 后**重启 exe** 生效（启动时扫描 `ai/*.yaml`）；之后在编辑器里保存任意动作或 AI 任务的 YAML 也会触发重扫
 - 修改任务：用内置 YAML 编辑器保存即重载（校验失败不写盘，`id` 不可改）；直接改文件则等重扫或重启生效
 - 设置页「Agent」分类保存的配置（`~/.workflow-tool/auth.json`）会在下一次运行读取。也可以直接编辑该文件
-- `config.yaml`（含 `AI_PI_BIN`）：在侧栏「配置」分组的「全局配置」页里保存即生效；直接改文件需重启
+- `config.yaml`（含 `AI_PI_BIN`、`AI_HEADERS`）：在侧栏「配置」分组的「全局配置」页里保存即生效；直接改文件需重启
 - `ai-rules.md` 每次运行前读取，改完即生效
+- `pi-agent/models.json` 里 `workflow-tool` provider 的 `headers`：每次运行随快照读取，改完即生效
 
 ## 相关文档
 

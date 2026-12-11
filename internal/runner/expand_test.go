@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -207,7 +210,7 @@ func TestResolveGlobalKeepsUndefinedLeaf(t *testing.T) {
 // 自引成环：终止并保留符号引用。
 // 外层解析 "${A}" → A 的值 "${A}/x" 入链 [A] → 内层再遇 A 触发环保护返回原值 "${A}/x"，
 // 内层拼上剩余 "/x" 得 "${A}/x/x"，外层再拼 "/x" → 终值 "${A}/x/x/x"
-//（确定值，重点是能终止且保留符号引用，运行期单遍 Expand 亦稳定）。
+// （确定值，重点是能终止且保留符号引用，运行期单遍 Expand 亦稳定）。
 func TestResolveGlobalSelfReferenceTerminates(t *testing.T) {
 	got := ResolveGlobal(context.Background(), map[string]string{"A": "${A}/x"}, nil)
 	if got["A"] != "${A}/x/x/x" {
@@ -244,5 +247,79 @@ func TestResolveGlobalDepthCap(t *testing.T) {
 	global["A11"] = "end"
 	if got := ResolveGlobal(context.Background(), global, nil); got["A1"] != "${A11}" {
 		t.Fatalf("超深链应在链满处收口保留原样，got %q", got["A1"])
+	}
+}
+
+// ——— ResolveGlobalExcept：值不是模板的键整段留在解析之外 ———
+
+// captureLog 收走 fn 执行期间标准 log 的输出，供断言有没有 warning。
+func captureLog(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	out, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	}()
+	fn()
+	return buf.String()
+}
+
+// 复现 config.yaml 配了 AI_HEADERS 之后的干扰：它是一段 JSON，里面的 ${VAR} 写给 pi
+// 在请求时解析。不排除的话，每跑一次动作都从它的值里报出「未定义」warning。
+func TestResolveGlobalExceptSkipsNonTemplateKeys(t *testing.T) {
+	os.Unsetenv("HEADER_TOKEN")
+	global := map[string]string{
+		"USER":       "/Users/v",
+		"DOCS":       "${USER}/Documents",
+		"AI_HEADERS": `{"X-Env":"${HEADER_TOKEN}","X-Ref":"${DOCS}"}`,
+		"X_REF":      "${AI_HEADERS}",
+	}
+	except := func(key string) bool { return key == "AI_HEADERS" }
+
+	var got map[string]string
+	logged := captureLog(t, func() {
+		got = ResolveGlobalExcept(context.Background(), global, nil, except)
+	})
+
+	// 被排除的键：值不展开，不为它里面的 ${VAR} 报 warning，结果里也没有它
+	if _, ok := got["AI_HEADERS"]; ok {
+		t.Fatalf("被排除的键不应出现在结果里: %+v", got)
+	}
+	if strings.Contains(logged, "${HEADER_TOKEN}") || strings.Contains(logged, "${DOCS}") {
+		t.Fatalf("被排除的键里的 ${VAR} 不该报 warning: %s", logged)
+	}
+	// 其余键照常解到终值
+	if got["DOCS"] != "/Users/v/Documents" || got["USER"] != "/Users/v" || len(got) != 3 {
+		t.Fatalf("其余键应照常解到终值: %+v", got)
+	}
+	// 被排除的键不供引用：引用它的值保留字面量，照常记一条 warning
+	if got["X_REF"] != "${AI_HEADERS}" {
+		t.Fatalf("引用被排除的键应保留字面量, got %q", got["X_REF"])
+	}
+	if !strings.Contains(logged, "config 值引用的 ${AI_HEADERS} 未定义") {
+		t.Fatalf("引用被排除的键应记 warning: %q", logged)
+	}
+	// 入参不被改动
+	if global["DOCS"] != "${USER}/Documents" || len(global) != 4 {
+		t.Fatalf("入参被改动: %+v", global)
+	}
+}
+
+// except 为 nil 时就是 ResolveGlobal（含环引用、未命中保留原样 + warning 的行为）。
+func TestResolveGlobalExceptNilEqualsResolveGlobal(t *testing.T) {
+	global := map[string]string{
+		"USER": "/Users/v", "DOCS": "${USER}/Documents", "OUTPUT_DIR": "${DOCS}/docs",
+		"A": "${B}", "B": "${A}", "OUT": "${MISSING_X}/logs",
+	}
+	want := ResolveGlobal(context.Background(), global, nil)
+	got := ResolveGlobalExcept(context.Background(), global, nil, nil)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("except=nil 应与 ResolveGlobal 一致\n got %+v\nwant %+v", got, want)
+	}
+	if len(got) != len(global) {
+		t.Fatalf("except=nil 不应丢键: %+v", got)
 	}
 }

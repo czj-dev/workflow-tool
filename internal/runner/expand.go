@@ -46,7 +46,7 @@ func Expand(ctx context.Context, s string, vars map[string]any, builtins *builti
 }
 
 // ResolveGlobal 把全局配置（config.yaml 快照）解析成终值：值之间可互相引用
-//（如 USER: /Users/v → DOCS: ${USER}/Documents → OUTPUT_DIR: ${DOCS}/docs），
+// （如 USER: /Users/v → DOCS: ${USER}/Documents → OUTPUT_DIR: ${DOCS}/docs），
 // 按同一份 map 递归展开，内置变量与环境变量兜底（与 Expand 的优先级一致，
 // 只是查找源只有 config 层）。未命中、环引用与超过 maxVarChain 层的引用链
 // 保留原样并记 warning。
@@ -54,14 +54,35 @@ func Expand(ctx context.Context, s string, vars map[string]any, builtins *builti
 // 为什么单独解析而不是让 Expand 递归：按「值来源」分层——config 层是模板、
 // 用户输入是数据。Expand 收到的查找源是两层合并后的扁平 map，无法区分某个
 // 值是 config 定义还是用户敲的输入；在 Expand 里递归会让数据被传递展开
-//（airun 的 TestBuildInputsAreNotPreExpanded、api 的
+// （airun 的 TestBuildInputsAreNotPreExpanded、api 的
 // TestPrepareActionParamsPreservesOnlyLiteralKeys 锁定该语义不可破坏）。
 // 调用方（api.mergeGlobalAndParams / cli env.merge / airun.Build）先经本函数
 // 把 config 层解到终值，再与用户参数合并交给单遍 Expand，即得终端值。
+// 值不是 ${VAR} 模板的键走 ResolveGlobalExcept，留在解析之外（三个调用方都用它：
+// 动作 / 工作流的两处排除 AI_HEADERS，airun.Build 另加密钥键）。
 func ResolveGlobal(ctx context.Context, global map[string]string, builtins *builtinvars.Registry) map[string]string {
-	out := make(map[string]string, len(global))
-	for k, v := range global {
-		out[k] = resolveGlobalValue(ctx, v, global, builtins, nil)
+	return ResolveGlobalExcept(ctx, global, builtins, nil)
+}
+
+// ResolveGlobalExcept 同 ResolveGlobal，但 except 报告为 true 的键整段留在解析之外：
+// 它们的值不是 config 层的 ${VAR} 模板（例如一段 JSON，里面的 ${VAR} 由别的解析方在
+// 别的时机处理）。这类键既不展开（否则里面的 ${VAR} 每次运行都白报一轮「未定义」），
+// 也不进查找源——别的 config 值引用 ${K}（K 是这类键）时视同 config 层未定义，照常
+// 落到内置变量 / 环境变量——结果里也不带它们，需要原值的调用方从入参自取。
+// except 为 nil 即 ResolveGlobal。
+func ResolveGlobalExcept(ctx context.Context, global map[string]string, builtins *builtinvars.Registry, except func(key string) bool) map[string]string {
+	lookup := global
+	if except != nil {
+		lookup = make(map[string]string, len(global))
+		for k, v := range global {
+			if !except(k) {
+				lookup[k] = v
+			}
+		}
+	}
+	out := make(map[string]string, len(lookup))
+	for k, v := range lookup {
+		out[k] = resolveGlobalValue(ctx, v, lookup, builtins, nil)
 	}
 	return out
 }

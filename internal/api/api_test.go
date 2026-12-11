@@ -134,6 +134,43 @@ func TestRunActionMergesGlobalAndParams(t *testing.T) {
 	}
 }
 
+// TestMergeGlobalAndParamsSkipsConfigValueVerbatim 值不是 ${VAR} 模板的键（AI_HEADERS）
+// 不进动作 / 工作流的变量层：既不被展开，也不会在之后的 ExpandParams 里因为它的
+// ${VAR} 报「未定义」。密钥键照旧是查找源——动作的 config 值引用 ${AI_AUTH_KEY} 的
+// 既有用法不受影响。
+func TestMergeGlobalAndParamsSkipsConfigValueVerbatim(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	fragPath := filepath.Join(dir, "fragments.yaml")
+	registry.SaveGlobal(cfgPath, map[string]string{
+		"AI_HEADERS":  `{"X-Env":"${HEADER_TOKEN}","X-Id":"${DUCC_ID}"}`,
+		"DUCC_ID":     "demo",
+		"DOCS":        "/Users/v/docs",
+		"OUTPUT_DIR":  "${DOCS}/pages",
+		"AI_AUTH_KEY": "k-test-not-a-real-key",
+		"API_TOKEN":   "Bearer ${AI_AUTH_KEY}",
+	})
+	svc := New(registry.Load(dir, dir), nil, dir, cfgPath, fragPath)
+
+	merged := svc.mergeGlobalAndParams(context.Background(), map[string]any{"NAME": "param-name"})
+	if _, ok := merged["AI_HEADERS"]; ok {
+		t.Fatalf("AI_HEADERS 不是变量，不应进变量层: %+v", merged)
+	}
+	if merged["OUTPUT_DIR"] != "/Users/v/docs/pages" || merged["DUCC_ID"] != "demo" {
+		t.Fatalf("其余 config 键应照常解到终值: %+v", merged)
+	}
+	if merged["API_TOKEN"] != "Bearer k-test-not-a-real-key" {
+		t.Fatalf("密钥键应照旧可供 config 值引用: %+v", merged["API_TOKEN"])
+	}
+	if merged["NAME"] != "param-name" {
+		t.Fatalf("参数应覆盖全局: %+v", merged)
+	}
+	// 原值仍在 config 快照里：AI 运行从那里读（airun.Options.Global = GetGlobalConfig）
+	if svc.GetGlobalConfig()["AI_HEADERS"] != `{"X-Env":"${HEADER_TOKEN}","X-Id":"${DUCC_ID}"}` {
+		t.Fatalf("config 快照里的 AI_HEADERS 应是原值: %+v", svc.GetGlobalConfig())
+	}
+}
+
 func TestGetAndSetGlobalConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"workflow-tool/internal/ai"
+	"workflow-tool/internal/builtinvars"
 	"workflow-tool/internal/registry"
 	"workflow-tool/internal/runner"
 	"workflow-tool/internal/workflow"
@@ -87,6 +90,61 @@ func TestCoerceParams(t *testing.T) {
 			t.Fatalf("opt 应补默认值 dft，得到 %v", out["opt"])
 		}
 	})
+}
+
+// captureLogs 收走 fn 执行期间标准 log 的输出，供断言有没有 warning。
+func captureLogs(t *testing.T, fn func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	out, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	}()
+	fn()
+	return buf.String()
+}
+
+// TestEnvMergeSkipsConfigValueVerbatim 与 api 的 TestMergeGlobalAndParamsSkipsConfigValueVerbatim
+// 同语义（GUI 与 CLI 读同一份 config.yaml）：AI_HEADERS 不是变量，不进动作 / 工作流的
+// 变量层，它里面的 ${VAR} 不再被当成模板报「未定义」；密钥键照旧可供 config 值引用。
+func TestEnvMergeSkipsConfigValueVerbatim(t *testing.T) {
+	os.Unsetenv("HEADER_TOKEN")
+	e := &env{
+		global: map[string]string{
+			"AI_HEADERS":  `{"X-Env":"${HEADER_TOKEN}"}`,
+			"DOCS":        "/Users/v/docs",
+			"OUTPUT_DIR":  "${DOCS}/pages",
+			"AI_AUTH_KEY": "k-test-not-a-real-key",
+			"API_TOKEN":   "Bearer ${AI_AUTH_KEY}",
+		},
+		builtins: builtinvars.New(nil),
+	}
+
+	var merged map[string]any
+	logged := captureLogs(t, func() {
+		merged = e.merge(context.Background(), map[string]any{"NAME": "param-name"})
+		// run.go 对合并结果再过一遍 ExpandParams（动作与工作流的公共路径）
+		merged = runner.ExpandParams(context.Background(), merged, e.builtins)
+	})
+
+	if strings.Contains(logged, "warning") {
+		t.Fatalf("配了 AI_HEADERS 不该让无关的运行报 warning: %s", logged)
+	}
+	if _, ok := merged["AI_HEADERS"]; ok {
+		t.Fatalf("AI_HEADERS 不是变量，不应进变量层: %+v", merged)
+	}
+	if merged["OUTPUT_DIR"] != "/Users/v/docs/pages" {
+		t.Fatalf("config 层嵌套引用应照常解到终值: %+v", merged)
+	}
+	if merged["API_TOKEN"] != "Bearer k-test-not-a-real-key" {
+		t.Fatalf("密钥键应照旧可供 config 值引用: %+v", merged["API_TOKEN"])
+	}
+	if merged["NAME"] != "param-name" {
+		t.Fatalf("参数应覆盖全局: %+v", merged)
+	}
 }
 
 func TestJSONEmitAndFinish(t *testing.T) {

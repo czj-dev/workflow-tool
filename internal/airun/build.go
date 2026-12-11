@@ -69,11 +69,12 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 	if err != nil {
 		return nil, err
 	}
-	// config 层先解到终值（值间嵌套引用在此闭环，见 runner.ResolveGlobal）：解析输入
-	// 剔除密钥键——否则引用 ${AI_AUTH_KEY} 的 config 值会解析出密钥明文、随非密钥键
-	// 流入 vars 层（密钥防泄漏依赖它在查找源里缺席）；密钥值本身是明文无嵌套，
-	// 原样回填即可。之后的 vars / resolveInputs / setupPI / envInputs 一律消费终值。
-	global = resolveGlobalExcludingSecrets(ctx, global, deps.Builtins)
+	// config 层先解到终值（值间嵌套引用在此闭环，见 runner.ResolveGlobal）。密钥键与
+	// AI_HEADERS 的值原样保留、不参与解析（configKeptVerbatim）：密钥键若进了查找源，
+	// 引用 ${AI_AUTH_KEY} 的 config 值会解析出密钥明文、随非密钥键流入 vars 层（密钥
+	// 防泄漏依赖它在查找源里缺席）；AI_HEADERS 里的 ${VAR} 留给 pi 在请求时解析。
+	// 之后的 vars / resolveInputs / setupPI / envInputs 一律消费终值。
+	global = resolveGlobalLayer(ctx, global, deps.Builtins)
 	subagentSelector, subagentID, err := subagentModelRef(global[registry.SubagentModelKey])
 	if err != nil {
 		return nil, err
@@ -85,10 +86,12 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 	}
 	// 模板查找源的第一层：生效 config 层（auth.json 覆盖后的 config.yaml）在底层，
 	// 本次输入覆盖同名。（后两层「内置变量 → 环境变量」由 runner.Expand 内部按序兑底。）
-	// 密钥键不进 vars（见 secretConfigKeys）；子进程 env 不受影响（envInputs 不滤）。
+	// 密钥键不进 vars（见 secretConfigKeys）；config 层里原样保留的键（AI_HEADERS）
+	// 也不进——它不是变量，模板里写 ${AI_HEADERS} 同样保留字面量（ConfigValueVerbatim）。
+	// 子进程 env 不受影响（envInputs 不滤）。
 	vars := make(map[string]any, len(global)+len(inputs))
 	for k, v := range global {
-		if secretConfigKeys[k] {
+		if configKeptVerbatim(k) {
 			continue
 		}
 		vars[k] = v
@@ -142,9 +145,10 @@ func Build(ctx context.Context, lt ai.LoadedTask, deps Deps, opts Options) (*run
 		return nil, fmt.Errorf("工作目录不存在或不是目录: %s", cwd)
 	}
 
-	// pi 侧初始化（pi_setup.go）：可执行解析、三键校验、hermetic 目录与 models.json。
-	// 生效 config 层（auth 合并后）缺键在这里早失败——hermetic 设计下没有它们 pi
-	// 必然无模型可用，早失败优于流内报错。
+	// pi 侧初始化（pi_setup.go）：可执行解析、三键校验、自定义请求头（AI_HEADERS
+	// 解析与 models.json 合并）、hermetic 目录与 models.json。生效 config 层（auth
+	// 合并后）缺键在这里早失败——hermetic 设计下没有它们 pi 必然无模型可用，早失败
+	// 优于流内报错。
 	piBin, model, agentDir, sessionDir, cleanupAgentDir, err := setupPI(deps.BaseDir, global, subagentID)
 	if err != nil {
 		return nil, err
@@ -228,22 +232,33 @@ func mergedGlobal(global map[string]string, agentCfg func() (map[string]string, 
 	return merged, nil
 }
 
-// resolveGlobalExcludingSecrets 剔除密钥键后做 runner.ResolveGlobal（config 层嵌套
-// 引用解到终值），再把密钥原值回填：密钥不进解析输入，${AI_AUTH_KEY} 在其它 config
-// 值里保持字面量，不会随非密钥键解析出明文。
-func resolveGlobalExcludingSecrets(ctx context.Context, global map[string]string, builtins *builtinvars.Registry) map[string]string {
-	resolveIn := make(map[string]string, len(global))
-	secrets := make(map[string]string, len(secretConfigKeys))
+// ConfigValueVerbatim 报告 config 键的值是否不是 config 层的 ${VAR} 模板、必须原样保留
+// （目前只有 AI_HEADERS）：它是一段 JSON，里面的 ${VAR} 是写给 pi 的请求头取值规则，
+// 由 pi 在请求时从子进程环境变量解析（与 models.json 的 headers 一致）。config 层若
+// 在这里展开，引用到的值会被直接拼进 JSON——值里带引号或本身是 JSON 时整段就坏了。
+//
+// 动作 / 工作流的变量层据此把它留在 runner.ResolveGlobalExcept 之外（api / cli 的
+// merge 入口）：AI_HEADERS 只供 AI 运行读取（Build 从原始 config 取），不是变量。留在
+// 变量层的话，它的值每跑一次动作都会被当成模板再过一遍 Expand，里面的 ${VAR} 白报
+// 一轮「未定义」。
+func ConfigValueVerbatim(key string) bool {
+	return key == cfgKeyHeaders
+}
+
+// configKeptVerbatim 是 Build 解析 config 层时原样保留的键：ConfigValueVerbatim 的键，
+// 加上密钥键（secretConfigKeys）。
+func configKeptVerbatim(key string) bool {
+	return secretConfigKeys[key] || ConfigValueVerbatim(key)
+}
+
+// resolveGlobalLayer 把生效 config 层解到终值。configKeptVerbatim 的键留在解析之外、
+// 原样带回：稍后的 setupPI / envInputs 还要用它们的原值。
+func resolveGlobalLayer(ctx context.Context, global map[string]string, builtins *builtinvars.Registry) map[string]string {
+	resolved := runner.ResolveGlobalExcept(ctx, global, builtins, configKeptVerbatim)
 	for k, v := range global {
-		if secretConfigKeys[k] {
-			secrets[k] = v
-			continue
+		if configKeptVerbatim(k) {
+			resolved[k] = v
 		}
-		resolveIn[k] = v
-	}
-	resolved := runner.ResolveGlobal(ctx, resolveIn, builtins)
-	for k, v := range secrets {
-		resolved[k] = v
 	}
 	return resolved
 }
