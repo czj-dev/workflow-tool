@@ -354,6 +354,78 @@ func TestAIRunner_AbortedFailsDespiteExit0(t *testing.T) {
 	}
 }
 
+// econnResetErr 是一次真实运行里 pi 报的瞬时错误文案（到网关的连接被重置）。
+const econnResetErr = "Connection error.: ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+
+// TestAIRunner_RecoveredTransientErrorSucceeds 回归：pi 内置自动重试接住的瞬时错误不算
+// 失败。事件顺序取自一次真实运行——工具调用回合 → 模型请求 ECONNRESET（message_end
+// error）→ pi 自动重试 → 重发的消息正常收口 → agent 正常收尾，pi exit 0。旧判定把
+// 「出过一次错」当作失败：完整报告已产出，运行记录却写成 failed。
+func TestAIRunner_RecoveredTransientErrorSucceeds(t *testing.T) {
+	skipAIWindows(t)
+	cli, _ := fakeCLI(t, []string{
+		`{"type":"session","id":"sess-retry"}`,
+		piEndLine("toolUse", ""),
+		`{"type":"tool_execution_end","toolCallId":"call_1","result":{"content":"ok","isError":false}}`,
+		piEndLine("error", econnResetErr),
+		piRetryLine(1, 3, 2000, econnResetErr),
+		piEndLine("stop", "", piText("巡检已完成")),
+		`{"type":"auto_retry_end","success":true,"attempt":1}`,
+		`{"type":"agent_settled","aborted":false}`,
+	})
+	r := &AIRunner{Cfg: piRunCfg(cli)}
+
+	var stderrLines []string
+	res := r.Run(context.Background(), nil, func(stream, l string) {
+		if stream == "stderr" {
+			stderrLines = append(stderrLines, l)
+		}
+	})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("exit=%d err=%v：重试已接住的瞬时错误不应判失败", res.ExitCode, res.Err)
+	}
+	if res.Outputs["success"] != "true" {
+		t.Fatalf("success = %q want true", res.Outputs["success"])
+	}
+	if res.Stdout != "巡检已完成" || res.Outputs["text"] != "巡检已完成" {
+		t.Fatalf("回复正文 = %q / %q，want 巡检已完成", res.Stdout, res.Outputs["text"])
+	}
+	// 瞬时错误仍当场可见：stderr 上恰有重试提示那一行
+	want := "[retry] 模型请求出错，pi 自动重试 1/3（2s 后）：" + econnResetErr
+	if len(stderrLines) != 1 || stderrLines[0] != want {
+		t.Fatalf("stderr lines = %q，want [%q]", stderrLines, want)
+	}
+}
+
+// TestAIRunner_ExhaustedRetriesStillFail 重试次数用尽：最后一条消息仍是 error → 仍判
+// 失败，stderr 上是每次重试的提示行加上最后那条错误文案。
+func TestAIRunner_ExhaustedRetriesStillFail(t *testing.T) {
+	skipAIWindows(t)
+	lines := []string{piEndLine("error", econnResetErr)}
+	for attempt := 1; attempt <= 3; attempt++ {
+		lines = append(lines, piRetryLine(attempt, 3, 2000, econnResetErr), piEndLine("error", econnResetErr))
+	}
+	lines = append(lines, `{"type":"agent_settled","aborted":false}`)
+	cli, _ := fakeCLI(t, lines)
+	r := &AIRunner{Cfg: piRunCfg(cli)}
+
+	var stderrLines []string
+	res := r.Run(context.Background(), nil, func(stream, l string) {
+		if stream == "stderr" {
+			stderrLines = append(stderrLines, l)
+		}
+	})
+	if res.ExitCode != -1 || res.Err == nil || res.Err.Error() != econnResetErr {
+		t.Fatalf("exit=%d err=%v：重试用尽应判失败并带最后一条文案", res.ExitCode, res.Err)
+	}
+	if res.Outputs["success"] != "false" {
+		t.Fatalf("success = %q want false", res.Outputs["success"])
+	}
+	if len(stderrLines) != 4 || stderrLines[3] != econnResetErr {
+		t.Fatalf("stderr 应为 3 条重试提示 + 最后的错误文案，got %q", stderrLines)
+	}
+}
+
 // TestAIRunner_FixtureReplay 用阶段 0 录制的真实事件流端到端回放。
 func TestAIRunner_FixtureReplay(t *testing.T) {
 	skipAIWindows(t)

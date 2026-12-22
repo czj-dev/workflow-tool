@@ -124,8 +124,9 @@ func (r *AIRunner) Run(ctx context.Context, _ map[string]any, emit EmitFunc) Res
 	// 失败语义（设计 §3）：pi 的模型层失败不产生非零退出码（阶段 0 实测：网关 503
 	// 时 pi exit 0，errorMessage 携带完整文案），流内 error/aborted 才是真相——
 	// exit 0 + 流内失败 → 判失败（workflow executor 靠 ExitCode 判定步骤成败），
-	// 文案同时推到 stderr 让前端诊断面板可见。进程自身错误（超时/取消/启动失败）
-	// 优先于流内判定。
+	// 文案同时推到 stderr 让前端诊断面板可见。「流内失败」以最后一条 assistant
+	// 消息为准：pi 自动重试接住的瞬时错误不算失败（判定与重试提示行见
+	// pi_events.go）。进程自身错误（超时/取消/启动失败）优先于流内判定。
 	exitCode, err := outcome.ExitCode, outcome.Err
 	if err == nil {
 		if msg, bad := p.streamError(); bad {

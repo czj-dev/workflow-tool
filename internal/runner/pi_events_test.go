@@ -202,6 +202,138 @@ func TestPiEventParserAborted(t *testing.T) {
 	}
 }
 
+// piText / piThinking 是 assistant content 的单个块，供 piEndLine 拼 message_end。
+func piText(s string) map[string]string {
+	return map[string]string{"type": "text", "text": s}
+}
+
+func piThinking(s string) map[string]string {
+	return map[string]string{"type": "thinking", "thinking": s}
+}
+
+// piEndLine 拼 assistant 的 message_end 事件：content 为 blocks（空即空块数组），errMsg
+// 非空时带 errorMessage。
+func piEndLine(stop, errMsg string, blocks ...map[string]string) string {
+	content := "[]"
+	if len(blocks) > 0 {
+		raw, err := json.Marshal(blocks)
+		if err != nil {
+			panic(err)
+		}
+		content = string(raw)
+	}
+	msg := map[string]any{"role": "assistant", "content": json.RawMessage(content), "stopReason": stop}
+	if errMsg != "" {
+		msg["errorMessage"] = errMsg
+	}
+	return piEventLine("message_end", map[string]any{"message": msg})
+}
+
+// piRetryLine 拼 pi 内置自动重试的 auto_retry_start 事件。
+func piRetryLine(attempt, maxAttempts, delayMs int, errMsg string) string {
+	return piEventLine("auto_retry_start", map[string]any{
+		"attempt": attempt, "maxAttempts": maxAttempts, "delayMs": delayMs, "errorMessage": errMsg,
+	})
+}
+
+func piEventLine(typ string, fields map[string]any) string {
+	fields["type"] = typ
+	b, err := json.Marshal(fields)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func TestPiEventParserStreamErrorClearedByLaterNormalMessage(t *testing.T) {
+	// pi 内置自动重试：模型请求出错 → message_end(error) → auto_retry_start → 重发的
+	// 消息正常收口。成败看最后一条 assistant 消息：中途那次 error 不算失败，那次失败
+	// 尝试的半截文本也不进最终输出。
+	for _, recovered := range []string{"stop", "toolUse"} {
+		t.Run(recovered, func(t *testing.T) {
+			p := newPiEventParser()
+			feedLines(p,
+				piEndLine("toolUse", "", piText("先读文件"), piThinking("想读")),
+				piEndLine("error", "Connection error.: ECONNRESET", piText("半截"), piThinking("半截思考")),
+				piRetryLine(1, 3, 2000, "Connection error.: ECONNRESET"),
+				piEndLine(recovered, "", piText("巡检已完成")),
+				`{"type":"agent_settled","aborted":false}`,
+			)
+			if msg, bad := p.streamError(); bad {
+				t.Fatalf("瞬时错误已被重试接住，不应判流内失败: %q", msg)
+			}
+			if got := p.text(); got != "先读文件巡检已完成" {
+				t.Fatalf("text = %q，应不含失败那次尝试的半截文本", got)
+			}
+			if got := p.thinking(); got != "想读" {
+				t.Fatalf("thinking = %q，应不含失败那次尝试的思考", got)
+			}
+		})
+	}
+}
+
+func TestPiEventParserStreamErrorSticksWhenRetriesExhausted(t *testing.T) {
+	// 重试次数用尽：最后一条 assistant 消息仍是 error → 判失败，文案取最后一条；
+	// 运行以失败收场时，各次失败尝试的文本照旧进最终输出（不丢）。
+	p := newPiEventParser()
+	feedLines(p,
+		piEndLine("error", "第一次出错", piText("半截一")),
+		piRetryLine(1, 3, 2000, "第一次出错"),
+		piEndLine("error", "最后一次出错", piText("半截二")),
+		`{"type":"auto_retry_end","success":false,"attempt":1,"finalError":"最后一次出错"}`,
+	)
+	msg, bad := p.streamError()
+	if !bad || msg != "最后一次出错" {
+		t.Fatalf("重试用尽应判失败并取最后一条文案，got (%q, %v)", msg, bad)
+	}
+	if got := p.text(); got != "半截一半截二" {
+		t.Fatalf("失败收场时失败尝试的文本不应丢，got %q", got)
+	}
+}
+
+func TestPiEventParserAbortedAfterRecoveryStillFails(t *testing.T) {
+	// error 被接住之后 agent 仍然中止（agent_settled.aborted）：中止照旧判失败。
+	p := newPiEventParser()
+	feedLines(p,
+		piEndLine("error", "瞬时错误"),
+		piEndLine("stop", "", piText("答")),
+		`{"type":"agent_settled","aborted":true}`,
+	)
+	if msg, bad := p.streamError(); !bad || msg != "agent aborted" {
+		t.Fatalf("agent 中止应判失败，got (%q, %v)", msg, bad)
+	}
+}
+
+func TestPiEventParserRetryHint(t *testing.T) {
+	// auto_retry_start 推一行 stderr 提示，让瞬时错误当场可见；成败判定不看它。
+	var got []string
+	emit := func(stream, line string) { got = append(got, stream+":"+line) }
+	p := newPiEventParser()
+	p.feed(piRetryLine(1, 3, 2000, "Connection error.: ECONNRESET\n详情第二行"), emit)
+	p.feed(piRetryLine(2, 3, 4000, strings.Repeat("长", 300)), emit)
+	p.feed(`{"type":"auto_retry_end","success":true,"attempt":2}`, emit)
+	want := []string{
+		"stderr:[retry] 模型请求出错，pi 自动重试 1/3（2s 后）：Connection error.: ECONNRESET",
+		"stderr:[retry] 模型请求出错，pi 自动重试 2/3（4s 后）：" + strings.Repeat("长", 200) + "…",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("提示行 =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if _, bad := p.streamError(); bad {
+		t.Fatal("提示不参与成败判定")
+	}
+
+	// 出错前已经吐了半截文本：增量早就流到前端了，提示里明说那半截不算数
+	got = nil
+	p = newPiEventParser()
+	feedLines(p, piEndLine("error", "Connection error.", piText("半截")))
+	p.feed(piRetryLine(2, 3, 4000, "Connection error."), emit)
+	want = []string{"stderr:[retry] 模型请求出错，pi 自动重试 2/3（4s 后）：Connection error.；出错前已输出的半截内容不计入结果"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("有半截文本时的提示行 = %q，want %q", got, want)
+	}
+}
+
 func TestPiEventParserToolEvents(t *testing.T) {
 	var tools []string
 	emit := func(stream, line string) {

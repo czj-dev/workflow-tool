@@ -286,7 +286,7 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
    - 没写 `AI_HEADERS`（或只有空白、空对象 `{}`）时只用资源源的 `headers`，行为与之前一致。资源源的 `headers` 不是对象、某个值不是字符串，或违反上面的请求头名 / 字符规则时同样构造早失败，报错以 `models.json providers.workflow-tool.headers` 开头
 
 6. **超时**：任务自己的 `timeout`。超时终止进程，运行失败：「AI 运行超时（上限 …），进程已终止；可用 resume 续接该会话重跑」。
-7. **退出码与失败判定**：pi 的模型层失败不产生非零退出码——exit 0 但流内 `stopReason` 为 error / aborted（或 agent 中止）判失败，ExitCode 记 -1、原因文案推到 stderr；进程自身错误（启动失败 / 超时 / 取消）优先于流内判定；构造阶段失败为 -1。pi 自带的最多 3 次内部重试不影响该判定。
+7. **退出码与失败判定**：pi 的模型层失败不产生非零退出码——exit 0 但流内 `stopReason` 为 error / aborted（或 agent 中止）判失败，ExitCode 记 -1、原因文案推到 stderr；进程自身错误（启动失败 / 超时 / 取消）优先于流内判定；构造阶段失败为 -1。流内失败以最后一条 assistant 消息为准：pi 自带的最多 3 次内部重试接住的瞬时错误（如连接被重置）不算失败，每次重试往 stderr 推一行 `[retry]` 提示；重试用尽、最后一条消息仍是 error 才判失败。失败那条消息的文本不计入 `text`（出错前已经流出去的半截正文界面上仍在，`[retry]` 行会注明它不计入结果）。
 
 ### 输出流
 
@@ -295,7 +295,7 @@ Agent 的三项必填配置和可选的子代理模型都保存在**用户级** 
 | `ai` | 回复正文增量 | `text` |
 | `ai-thinking` | 思考过程增量 | `thinking`（非空才有） |
 | `ai-tool` | 工具调用对，JSON：`tool_use` 为 `{"id","name","input"}`，`tool_result` 为 `{"id","content","isError"}` | 否 |
-| `stderr` | pi 的诊断输出与 Build 层警告（如 config.yaml 残留 `AI_CLI` 的提示），原样转发不解析 | 否 |
+| `stderr` | pi 的诊断输出与 Build 层警告（如 config.yaml 残留 `AI_CLI` 的提示），原样转发不解析；另有 pi 自动重试时推的 `[retry]` 提示行 | 否 |
 | `stdout` | 只有运行开头的 `[skill]` 绑定报告行 | 否 |
 
 ### 产出

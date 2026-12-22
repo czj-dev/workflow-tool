@@ -5,19 +5,22 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // pi 事件流解析（设计 §2，阶段 0 原型 /tmp/pi-spike 用真实端点验证后移植）。
 //
 // pi --mode json 的 stdout 是逐行 JSONL 事件：session / agent_start / turn_start /
 // message_start / message_update / message_end / turn_end / agent_end /
-// agent_settled / tool_execution_end。本文件是纯解析层：不 spawn 进程、不做 I/O，
+// agent_settled / tool_execution_end，以及内置自动重试的 auto_retry_start /
+// auto_retry_end。本文件是纯解析层：不 spawn 进程、不做 I/O，
 // 由 AIRunner 把 stdout 逐行喂进来（ai_runner.go）。真实事件流样本在
 // testdata/pi_stream.jsonl。emit 契约与前端 reduceStream.parseToolEvent /
 // OutputEventData 的流联合类型对齐（前端零改动）：
 //   - assistant 文本增量 → emit("ai", delta)
 //   - assistant 思考增量 → emit("ai-thinking", delta)
 //   - 工具调用与结果     → emit("ai-tool", payload JSON，见 emitToolCall/emitToolResult)
+//   - pi 自动重试         → emit("stderr", "[retry] …" 一行提示，见 piRetryHint)
 //
 // 重组规则（阶段 0 实测，区别于 CC stream-json）：
 //   - 只有 role=="assistant" 的消息参与重组与失败判定；system/user 的
@@ -28,9 +31,12 @@ import (
 //     后清空当前消息的增量缓冲——下一条消息可能只写部分 contentIndex，不清会
 //     残留上一条的块造成重复拼接。
 //   - usage 逐帧刷新、message_end 收口，最后见到的为准。
-//   - stopReason=="error"/"aborted"（或 agent_settled.aborted==true）是「流内失败」：
-//     pi 进程此时通常仍 exit 0（阶段 0 实测：错误模型 id → pi exit 0 + 流内 error），
-//     runner 层必须据此单独判失败（设计 §3）。
+//   - 流内失败以**最后一条** assistant 消息为准：message_end 的 stopReason 为
+//     error/aborted（或 agent_settled.aborted==true）即失败；之后又有 assistant
+//     消息正常收口（stop / toolUse）则失败作废——pi 内置自动重试（最多 3 次）
+//     接住的瞬时错误不算失败，那条失败消息的文本也随之作废。pi 进程此时仍
+//     exit 0（阶段 0 实测：错误模型 id → pi exit 0 + 流内 error），runner 层必须
+//     据此单独判失败（设计 §3）。
 
 // ---- pi JSONL 事件结构（文档化子集：只声明关心的字段，未知字段忽略）----
 
@@ -99,6 +105,11 @@ type piLine struct {
 	Message *piMessage `json:"message"`
 	// agent_settled
 	Aborted *bool `json:"aborted"`
+	// auto_retry_start
+	Attempt      int    `json:"attempt"`
+	MaxAttempts  int    `json:"maxAttempts"`
+	DelayMs      int64  `json:"delayMs"`
+	ErrorMessage string `json:"errorMessage"`
 	// tool_execution_end
 	ToolCallID  string        `json:"toolCallId"`
 	Result      *piToolResult `json:"result"`
@@ -115,6 +126,11 @@ type piEventParser struct {
 	inflight    bool
 	runText     strings.Builder // 跨多条 assistant 消息累计，最终即 Result.Stdout
 	runThinking strings.Builder
+	// 以 error/aborted 收口的那条 assistant 消息的文本，先搁在这里不并入 run 级
+	// 输出：pi 自动重试接住时它随失败判定一起作废；运行最终以失败收场时由
+	// text()/thinking() 补回，不丢输出。
+	errText     strings.Builder
+	errThinking strings.Builder
 	usage       *piUsage
 	streamErr   string
 	hasErr      bool
@@ -158,6 +174,17 @@ func (p *piEventParser) feed(raw string, emit EmitFunc) {
 		if l.Aborted != nil && *l.Aborted && !p.hasErr {
 			p.setStreamError("agent aborted")
 		}
+	case "auto_retry_start":
+		// pi 内置自动重试：上一条 assistant 消息以 error 收口后，pi 等待 delayMs
+		// 再发一次。推一行提示让人当场看见；成败判定不看它（见文件头）。
+		if emit != nil {
+			hint := piRetryHint(l)
+			if p.errText.Len() > 0 || p.errThinking.Len() > 0 {
+				// 那半截增量已经流到前端了，收不回来：明说它不算数
+				hint += "；出错前已输出的半截内容不计入结果"
+			}
+			emit("stderr", hint)
+		}
 	}
 }
 
@@ -199,6 +226,14 @@ func (p *piEventParser) feedMessageEnd(m *piMessage) {
 	if m.Role != "assistant" {
 		return // system/user 回显：不参与重组与失败判定
 	}
+	failed := m.StopReason == "error" || m.StopReason == "aborted"
+	if !failed {
+		// 正常收口：之前那条失败消息已被接住（pi 内置自动重试），失败判定作废，
+		// 它的文本一并丢弃
+		p.streamErr, p.hasErr = "", false
+		p.errText.Reset()
+		p.errThinking.Reset()
+	}
 	// 本条消息文本：优先 message_end 的权威块数组；content 非块数组（assistant 下
 	// 罕见）时退回已累计的增量
 	msgText := p.currentText()
@@ -213,12 +248,16 @@ func (p *piEventParser) feedMessageEnd(m *piMessage) {
 			}
 		}
 		msgText = joinPiBlocks(tb)
-		p.runText.WriteString(msgText)
-		p.runThinking.WriteString(joinPiBlocks(kb))
+		textDst, thinkingDst := &p.runText, &p.runThinking
+		if failed {
+			textDst, thinkingDst = &p.errText, &p.errThinking
+		}
+		textDst.WriteString(msgText)
+		thinkingDst.WriteString(joinPiBlocks(kb))
 		// 收口：清空当前消息的增量缓冲，见文件头重组规则
 		p.textBlocks, p.thinkBlocks, p.inflight = map[int]string{}, map[int]string{}, false
 	}
-	if m.StopReason == "error" || m.StopReason == "aborted" {
+	if failed {
 		msg := m.ErrorMessage
 		if msg == "" {
 			msg = msgText
@@ -276,10 +315,14 @@ func (p *piEventParser) streamError() (string, bool) {
 	return p.streamErr, p.hasErr
 }
 
-// text 返回 run 级累计的 assistant 文本（跨多条消息拼接）。最后一条消息未收口
-// （流中断/超时被杀）时把已累计的半截增量一并计入，不丢输出。
+// text 返回 run 级累计的 assistant 文本（跨多条消息拼接）。运行以流内失败收场时
+// 补上失败消息搁置的文本；最后一条消息未收口（流中断/超时被杀）时把已累计的半截
+// 增量一并计入——都不丢输出。
 func (p *piEventParser) text() string {
 	s := p.runText.String()
+	if p.hasErr {
+		s += p.errText.String()
+	}
 	if p.inflight {
 		s += p.currentText()
 	}
@@ -289,6 +332,9 @@ func (p *piEventParser) text() string {
 // thinking 同理。
 func (p *piEventParser) thinking() string {
 	s := p.runThinking.String()
+	if p.hasErr {
+		s += p.errThinking.String()
+	}
 	if p.inflight {
 		s += joinPiBlocks(p.thinkBlocks)
 	}
@@ -317,6 +363,24 @@ func (p *piEventParser) writeOutputs(outputs map[string]string) {
 
 func (p *piEventParser) setStreamError(msg string) {
 	p.streamErr, p.hasErr = msg, true
+}
+
+// piRetryHintMaxErr 是重试提示里 errorMessage 的截断长度（runes）：完整文案留给
+// 失败判定那条路径（重试用尽时才推）。
+const piRetryHintMaxErr = 200
+
+// piRetryHint 把 auto_retry_start 拼成一行诊断提示：报错只取首行并截断，让人当场
+// 看见 pi 正在重试、为了什么。
+func piRetryHint(l piLine) string {
+	msg := l.ErrorMessage
+	if i := strings.IndexAny(msg, "\r\n"); i >= 0 {
+		msg = msg[:i]
+	}
+	if r := []rune(msg); len(r) > piRetryHintMaxErr {
+		msg = string(r[:piRetryHintMaxErr]) + "…"
+	}
+	return fmt.Sprintf("[retry] 模型请求出错，pi 自动重试 %d/%d（%s 后）：%s",
+		l.Attempt, l.MaxAttempts, time.Duration(l.DelayMs)*time.Millisecond, msg)
 }
 
 // parsePiBlocks 解析 message.content：assistant 为块数组；system/user 可能是纯

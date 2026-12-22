@@ -17,7 +17,7 @@ AI 任务的执行器此前是外部安装的 Agent CLI（ducc，或 Claude Code
 ## Consequences
 
 - **argv 与 hermetic 布局固定**：`pi --mode json --offline --no-approve --session-dir <应用目录>/pi-sessions --no-skills [--skill <src> ...] --model workflow-tool/<AI_MODEL>`；agent 目录经 `PI_CODING_AGENT_DIR` 指到应用目录 `pi-agent/`，其中 `models.json` 由构造层原子写（provider 固定 `workflow-tool`、模型即 `AI_MODEL`）。`config.yaml` 相应改为 `AI_BASE_URL` / `AI_AUTH_KEY` / `AI_MODEL` 三键，可选 `AI_PI_BIN` 覆盖可执行路径；残留 `AI_CLI` 只警告不生效。（修订 2026-11-27：三键改存用户级 `~/.workflow-tool/auth.json`——设置页「Agent」分类编辑，0600 原子写、不随包分发；运行时非空值覆盖 `config.yaml` 同名键、残留仅作回退并附迁移警告；`AI_PI_BIN` 留在 `config.yaml`。）
-- **失败判定以事件流为准**：exit 0 但流内 `stopReason` 为 error/aborted → 判失败（ExitCode -1，文案推 stderr）；进程自身错误（启动失败/超时/取消）优先于流内判定；pi 内部最多 3 次重试不影响判定。
+- **失败判定以事件流为准**：exit 0 但流内 `stopReason` 为 error/aborted → 判失败（ExitCode -1，文案推 stderr）；进程自身错误（启动失败/超时/取消）优先于流内判定；pi 内部最多 3 次重试不影响判定。（修订 2026-12-22：末句作废。失败判定改为以最后一条 assistant 消息为准——pi 内置自动重试接住的瞬时错误不再判失败，那条失败消息的文本不进 `text`，每次重试往 stderr 推一行 `[retry]` 提示；重试用尽、最后一条消息仍是 error/aborted 才判失败。原口径把一次被接住的 ECONNRESET 记成了失败：完整报告已产出，运行记录却是 failed。）
 - **skills 改零拷贝**：`--skill` 直传源目录，按 CLI 路由的复制同步机器删除，`skills.synced.json` 停写（历史文件可手动删除）。
 - **对外契约不变**：emit 的 `ai` / `ai-thinking` / `ai-tool` 流与 outputs 键（`text` / `thinking` / `session_id` / `cost_usd` / token 读数）维持原形，前端零改动。
 - **审批语义**：pi 没有审批机制，`--no-approve` 让它忽略信任门控的项目本地配置与资源——[ADR-0007](0007-unattended-ai-runs.md)「无人值守无审批」的前提不变。
