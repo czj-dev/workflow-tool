@@ -37,7 +37,7 @@ timeout: 30m                    # 可选，Go duration，默认 30m
 cwd: ${PROJ_DIR}                # 可选，模板，默认应用目录（可执行文件同级）
 env:                            # 可选，值为模板
   KEY: value
-skills: [icafe-bug-analyzer]    # 可选，skill id，须存在于 skills/
+skills: [speech-bug-analyzer]   # 可选，skill id，须存在于 skills/
 ```
 
 ## 字段详解
@@ -120,7 +120,7 @@ Agent 进程的工作目录，模板。不写或展开后为空 = 应用目录�
 
 - **源目录**在应用目录下的 `skills/`，位置即作用域：`skills/<id>/` = project 级、`skills/user/<id>/` = user 级，两级合并为单一命名空间。子目录含 `SKILL.md` 才算一个 skill；id 须匹配 `^[a-z0-9-]+$`，跨级同名加载时报冲突
 - **零拷贝**（[ADR-0008](adr/0008-pi-only-runner.md)）：argv 里 `--skill <源目录>` 按声明顺序直传，pi 直读源目录；历史上的复制同步机器（按 CLI 路由到 `.claude/skills` 等）已删除，`skills.synced.json` 不再读写，历史文件可手动删除
-- 绑定报告以 `[skill]` 行出现在输出开头（如 `[skill] 绑定 1 个 skill（零拷贝直传）：icafe-bug-analyzer`）
+- 绑定报告以 `[skill]` 行出现在输出开头（如 `[skill] 绑定 1 个 skill（零拷贝直传）：speech-bug-analyzer`）
 - 运行时源目录解析失败（加载后被移动或删除）= 该次运行失败——skill 是声明的依赖
 
 ## 保留运行参数

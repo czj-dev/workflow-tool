@@ -1,6 +1,11 @@
 schedules:
     - id: schedule-3f1556a8-7ba9-4826-b323-0d7ab16fe18a
       name: 每日 Bug 流转报告
-      enabled: true
+      enabled: false
       cron: 0 20 * * 1,2,3,4,5
       ai: ai-daily-bug-report
+    - id: schedule-25f03a68-abe6-4094-8eba-1c5570fa46cd
+      name: 技能巡检维护
+      enabled: true
+      cron: 0 18 * * 1,2,3,4,5
+      ai: ai-skill-maintain

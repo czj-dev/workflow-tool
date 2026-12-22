@@ -1,0 +1,110 @@
+id: ai-skill-maintain
+title: 技能巡检维护
+icon: hi:clock
+description: 定时巡检业务仓库新提交，评估维护 speech-bug-analyzer 与业务仓库里的 xdzs-speech-patterns；改动在临时副本里改完并自检，再按写入模式以补丁落盘，知识库修正只出提案，业务仓库只出补丁
+params:
+  - id: SINCE_DAYS
+    label: 首跑回看天数
+    type: text
+    default: "7"
+    description: 仅在没有巡检水位（上次巡检过的提交）时决定回看窗口；有水位后按水位增量取新提交
+  - id: ANALYZER_DIR
+    label: speech-bug-analyzer 技能源仓库
+    type: path
+    default: ${HOME}/.claude/skills/speech-bug-analyzer
+    description: 维护对象之一；评估阶段对它只读，改动在它的临时副本里做
+  - id: WRITE_MODE
+    label: 写入模式
+    type: select
+    default: apply
+    options: ["report", "apply", "commit"]
+    description: report 只产报告与补丁；apply 把验证过的补丁写进技能仓库工作区（不提交）；commit 再补一笔本地提交（不推送）。只作用于技能仓库，业务仓库永远只出补丁
+presets:
+  - name: 干跑（只出报告）
+    description: 不写任何仓库，只产报告、提案草稿与补丁
+    values:
+      WRITE_MODE: report
+# system 只写角色与纪律；无人可答、绝对路径这类环境约束由守则（ai-rules.md）统一给出。
+system: |
+  你是两个技能的巡检维护员：speech-bug-analyzer（技能仓库）与业务仓库里的 xdzs-speech-patterns。
+  - 先读规则再动手：speech-bug-analyzer 的 SKILL.md 与 briefs/ 定治理，xdzs-speech-patterns 的 references/update-guideline.md 定更新准则
+  - 判断以 git 历史为证：新惯例须至少 2~3 笔独立提交佐证；禁止把单次观察写成团队惯例，禁止臆造提交号、指纹或日志串
+  - 增量分析只对着本次 pin 住的目标提交做：不用会移动的基准，不拿工作区当增量基准（patterns 的基线快照除外，它是维护对象本身）
+  - speech-bug-analyzer 的知识库（kb/）永远只读：知识修正只写提案草稿并过 check-proposal 校验，不合入、不预审、不开评审页
+  - 业务代码仓库只读：不切分支、不提交、不推送、不改它的任何文件；对它的产出只有报告与补丁文件
+  - 一切改动先在临时副本里完成并验证，通过后才按写入模式落盘；落盘条件不满足就自动降级为只出报告，并在结论里写明原因
+  - 无法确认的事实如实写明存疑，不猜测、不编造
+prompt: |
+  巡检业务代码仓库的新提交，评估两个技能要不要更新；要改的在临时副本里改完、验完，按写入模式落盘，最后交一份巡检报告。
+
+  ## 输入与环境
+
+  - 业务代码仓库（只读，变更来源）：${XDZS_SPEECH_DIR}
+  - speech-bug-analyzer 技能源仓库：${ANALYZER_DIR}
+  - xdzs-speech-patterns（另一个维护对象，在业务仓库里）：${XDZS_SPEECH_DIR}/.claude/skills/xdzs-speech-patterns/；更新准则读 ${ANALYZER_DIR}/.claude/skills/xdzs-speech-patterns/references/update-guideline.md（业务仓库里引用了它但文件缺失，以技能仓库里的副本为准）
+  - 首跑回看天数 ${SINCE_DAYS}；写入模式 ${WRITE_MODE}
+  - 巡检产物目录：${OUTPUT_DIR}/skill-maintenance/${CURRENT_DATE}-${CURRENT_TIME}/（下称 <产物目录>，不存在就新建）
+  - 巡检水位：${OUTPUT_DIR}/skill-maintenance/state.json（下称 <水位>）
+
+  ## 第一步 准备
+
+  1. 只探测不拦截：python3 --version；python3 -c "import playwright"（导入不了属正常，报告注明即可，不影响其余检查）。
+  2. git -C ${XDZS_SPEECH_DIR} fetch origin；失败不终止，改用本地已有的远端引用，报告注明这次没 fetch 成。
+  3. 目标提交 C：取 git -C ${XDZS_SPEECH_DIR} rev-parse --verify @{u} 的结果；没有上游或解析失败用 HEAD。报告写明 C 的完整哈希与来源。
+  4. 变更窗口（统一表达成 base..C）：读 <水位> 的 last_commit；存在且 git -C ${XDZS_SPEECH_DIR} merge-base --is-ancestor <last_commit> <C> 为真 → base = last_commit；否则（首跑或历史分叉）用近 ${SINCE_DAYS} 天窗口内最早一笔提交的父提交作 base（git rev-list --since=<近 ${SINCE_DAYS} 天> --reverse <C> 取首笔，base 为其父提交）。提交清单落盘 <产物目录>/commits.txt（git log --oneline --no-merges base..C），文件级范围落盘 <产物目录>/window-stat.txt（git -C ${XDZS_SPEECH_DIR} diff --stat -M base C）。窗口为空也照常评估（patterns 的口径是滚动 200 条提交，与增量窗口无关），报告写明「无增量提交」。
+
+  ## 第二步 评估 speech-bug-analyzer（对 ${ANALYZER_DIR} 只读）
+
+  5. 知识库指纹：python3 ${ANALYZER_DIR}/scripts/kb.py verify-anchors --repo ${XDZS_SPEECH_DIR} --commit <C> --json；missing 即过时指纹。
+  6. 节点 code 锚点（与 kb.py report 第 4 项同款检查，但不要跑 kb.py report——它有阈值副作用，会把计数写回知识库）：
+
+  ```bash
+  python3 - "${ANALYZER_DIR}" "${XDZS_SPEECH_DIR}" "<C>" <<'PY'
+  import sys, json
+  K, S, C = sys.argv[1:4]
+  sys.path.insert(0, K + "/scripts")
+  from kbtool import report
+  from kbtool.knowledge import load
+  print(json.dumps(report.missing_code_anchors(S, C, load(K + "/kb")[1]), ensure_ascii=False, indent=1))
+  PY
+  ```
+
+  7. 结构性变化对照（深读前先分诊）：对 commits.txt 逐笔分类，噪声不进深读队列——纯文档/注释、lockfile 或依赖清单、纯格式化/lint、无逻辑变更的改名、仅测试、产物目录（排除口径同 update-guideline 第二节）；信号才深读——跨模块/跨层拓扑或职责变化、状态机或异步链路变化、对外契约或配置 schema 变化、热点文件被删/改名/大改。信号过多（深读预算超支）时按信号类别聚类取代表，报告写明分诊计数与截断。深读命令：git -C ${XDZS_SPEECH_DIR} log -M --diff-filter=DR --name-status --no-merges base..C 列被删/改名文件（-M 开重命名检测，改名记 R 而非「删一个加一个」，对照引用按新路径算；只有真正的 D 才判「引用已失效」），git diff -M base C 或 git show 按信号逐笔读 hunk；再与 kb/nodes/*/node.yaml 的 code 锚点及 briefs/、role-memory/、references/、GLOSSARY.md 里出现的路径、类名、方法名、日志串对照，产出陈旧引用清单。
+  8. 知识修正只出提案草稿：写 <产物目录>/proposal-drafts/<主题>.json，schema 与字段对照 ${ANALYZER_DIR}/proposed/ 里现有提案（schema 2，带 kb_version——取 python3 ${ANALYZER_DIR}/scripts/kb.py index 输出里的知识库版本）；证据 = 业务仓库提交号 + 修改前后原文（原文以 <C> 上的 blob 为准，可复核）。每份跑 python3 ${ANALYZER_DIR}/scripts/kb.py check-proposal 校验（参数先看该子命令 --help），不过就修到过或如实报告。提案只落产物目录，不合入、不放进技能仓库的 proposed/。
+  9. 文档修正（SKILL.md、briefs/、role-memory/、references/、GLOSSARY.md 里过时的说法与失效路径）：记录清单，统一走第四步副本流程落改动。
+
+  ## 第三步 评估 xdzs-speech-patterns（按 update-guideline.md 逐节执行）
+
+  10. 跑准则第二节的采集命令（对 ${XDZS_SPEECH_DIR}，最近 200 条有效提交），比对 SKILL.md 的「高频热点文件清单」与统计截点：新进 Top15 的文件逐个 git log --follow --oneline -5 -- <文件> 萃因（--follow 追上改名前的历史），一次性/临时修复不入清单；已 200 条未出现的条目考虑移出。
+  11. 按准则第三节五类触发条件逐条判定（热点清单失真 / 架构漂移 / 新稳定惯例 / 惯例失效 / 定期巡检本身），命中才改；惯例失效用 git -C ${XDZS_SPEECH_DIR} grep -F <锚点串> <C> 在目标提交上核对。全部不命中就写明「不触发」。
+  12. 改动遵守准则第五节内容治理与第六节验收清单；升版规则：内容增删 = minor，纯统计刷新 = patch；frontmatter 只留 name/description/version。
+  13. 基线事实：业务仓库里 SKILL.md、update-guideline.md、commit-conventions.md 未被 git 跟踪（本机 .git/info/exclude 排除），references/ 另两份是被跟踪的；${ANALYZER_DIR}/.claude/skills/xdzs-speech-patterns/ 有全套五份文件，是盲测定版副本，只对比漂移并报告，不自动改。业务仓库里缺的两份参考只报告缺失，不代写。
+
+  ## 第四步 副本里改、验、出补丁
+
+  14. 建副本与快照（改动全部只发生在副本上）：
+  - 技能仓库：W=$(mktemp -d /tmp/skill-maint.XXXXXX)；cp -R ${ANALYZER_DIR} $W/speech-bug-analyzer（连 .git 一起）；在副本里 git add -A 后用 -c user.name=scratch -c user.email=scratch@local --no-verify 提交一笔快照。
+  - patterns：git init $W/pat；mkdir -p $W/pat/.claude/skills；cp -R ${XDZS_SPEECH_DIR}/.claude/skills/xdzs-speech-patterns $W/pat/.claude/skills/（基线取业务仓库工作区现状，含未被跟踪的 SKILL.md）；同样快照提交。
+  - 改动前先在技能仓库副本上跑一遍第 16 步自检，留基线。
+  15. 落改动：第 9 步的文档修正改 $W/speech-bug-analyzer 里的文件；patterns 的改动改 $W/pat/.claude/skills/xdzs-speech-patterns/ 下的文件。改完各自 git add -A。
+  16. 自检（在技能仓库副本上）：python3 $W/speech-bug-analyzer/scripts/kb.py self-check --repo ${XDZS_SPEECH_DIR} --commit <C>。判「改后不得比改前差」，与基线对比；评审页一项失败先单独重跑一次（python3 $W/speech-bug-analyzer/tests/test_review_page.py）区分环境抖动，仍失败且与本次改动无关则按基线噪声如实报告。回归夹具范围按 ${ANALYZER_DIR}/tests/README.md 的口径（纯知识文案不跑历史夹具）。
+  17. 出补丁（都在 <产物目录>/patches/）：
+  - speech-bug-analyzer.patch：git -C $W/speech-bug-analyzer diff --cached 的输出；先在 ${ANALYZER_DIR} 上 git apply --check 验证。
+  - xdzs-speech-patterns.patch：git -C $W/pat diff --cached 的输出；先在 ${XDZS_SPEECH_DIR} 上 git apply --check 验证。补丁是交付物，不应用到业务仓库；将来人工应用后经 refs/for 推送（见 commit-conventions.md）。
+  18. 落盘（只对 speech-bug-analyzer.patch，按写入模式）：
+  - report：不动任何仓库。
+  - apply：先确认 ${ANALYZER_DIR} 工作区干净（git status --porcelain 为空）且 HEAD 与快照时一致；不满足就降级为 report 并写明原因；满足则 git -C ${ANALYZER_DIR} apply --check 通过后 git apply。
+  - commit：在 apply 成功后于 ${ANALYZER_DIR} 里 git add -A && git commit，中文一行说明本次巡检改动与产物目录，不推送。
+  19. 提案草稿与 patterns 补丁永远是产物交付，不受写入模式影响。
+
+  ## 第五步 收尾
+
+  20. 本轮巡检成功（评估与验证完成，落盘按模式完成或明确降级）才更新 <水位>：写 {"last_commit": "<C 完整哈希>", "updated_at": "<当前时刻>", "run_dir": "<产物目录>"}；失败不更新，下次窗口自动变大。
+  21. 报告落盘 <产物目录>/report.md：窗口与提交数、C、两个技能各自结论（改了什么/为什么不改/命中准则哪条）、提案草稿与补丁清单、自检与基线对比、降级或失败原因、留给人工的事项（提案评审命令 python3 ${ANALYZER_DIR}/scripts/review.py --proposal <文件>；patterns 补丁的应用与推送规则）。
+  22. 最终回复只给摘要：窗口与提交数、两个技能各一句结论、<产物目录> 绝对路径、落盘结果与降级原因、待人工事项；不贴报告全文。
+env:
+  GIT_TERMINAL_PROMPT: "0"
+cwd: ${OUTPUT_DIR}
+# 采集 200 条提交、逐项核证、副本自检（评审页一项约 1 分钟）串起来 30m 会中途被杀；2h 是估值，按实测调整。
+timeout: 2h
+skills: []
