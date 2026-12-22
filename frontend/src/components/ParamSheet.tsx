@@ -176,94 +176,102 @@ export function ParamSheet() {
           />
         </SheetHeader>
 
-        {/* 滚动容器 + 内容列（max-w-3xl 约束行宽）；运行杆是抽屉固定底条，不在这里 */}
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-3xl flex-col px-6 pt-4 pb-6">
-            {item.description && (
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                {item.description}
-              </p>
-            )}
-            {isWorkflow && <WorkflowStepsOverview steps={workflow!.steps ?? []} />}
-            {/* 预设条：单击把整套值填入表单（停在表单）；双击直接运行（与侧边栏预设子项一致） */}
-            {!isWorkflow && presets.length > 0 && (
-              <div className="mt-4 flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/80">
-                  {t("form.presetsLabel")}
-                </span>
-                {presets.map((p) => (
-                  <Badge
-                    key={p.name}
-                    variant="outline"
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={selectedPreset === p.name || undefined}
-                    title={p.name}
-                    onClick={() => selectPreset(item.id, p.name)}
-                    onDoubleClick={() => {
-                      const presetIgnored = action?.stream === "logcat" && hasValidLogcatFilter(p.values.FILTER) ? ["TAG"] : [];
-                      if (invalidArrayParams(params, p.values, presetIgnored).length) {
-                        selectPreset(item.id, p.name);
-                      } else {
-                        runAction(item.id, { ...p.values });
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        selectPreset(item.id, p.name);
-                      }
-                    }}
-                    className={`cursor-pointer bg-muted/60 font-mono text-[11px] tracking-[0.02em]
-                      hover:border-primary/60 hover:bg-primary/8 ${
-                        selectedPreset === p.name
-                          ? "border-primary/60 bg-primary/10 text-primary"
-                          : ""
-                      }`}
-                  >
-                    {p.name}
-                  </Badge>
-                ))}
-              </div>
-            )}
-            <FieldGroup className="mt-5">
-              <ParamFields params={params} values={values} setValue={setValue} />
-            </FieldGroup>
-          </div>
-        </div>
-        {/* 运行杆：抽屉固有条（不随内容滚动），通宽 border-t、底色继承抽屉 bg-popover，
-        与内容零色差；内层 max-w-3xl px-6 与上方字段列对齐。就绪读数 + 击发 */}
-        <footer className="flex shrink-0 border-t">
-          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-6 py-3">
-            <span
-              className={`font-mono text-[11px] font-semibold uppercase tracking-[0.16em] tabular-nums ${
-                canRun ? "text-primary" : "text-muted-foreground"
-              }`}
-            >
-              {canRun
-                ? t("form.ready")
-                : t("form.armedCount", {
-                    filled: filledCount,
-                    total: params.length,
-                  })}
-            </span>
-            <div className="flex items-center gap-2">
-              {!isWorkflow && (
-                <Button variant="outline" disabled={!validArrays} onClick={() => setSaveOpen(true)}>
-                  {t("main.save")}
-                </Button>
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onRun();
+          }}
+        >
+          {/* 滚动容器 + 内容列（max-w-3xl 约束行宽）；运行杆是抽屉固定底条，不在这里 */}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto flex w-full max-w-3xl flex-col px-6 pt-4 pb-6">
+              {item.description && (
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {item.description}
+                </p>
               )}
-              <Button disabled={!canRun} onClick={onRun}>
-                <HugeiconsIcon
-                  icon={PlayIcon}
-                  strokeWidth={1.75}
-                  className="size-4"
-                />
-                {t("main.run")}
-              </Button>
+              {isWorkflow && <WorkflowStepsOverview steps={workflow!.steps ?? []} />}
+              {/* 预设条：单击把整套值填入表单（停在表单）；双击直接运行（与侧边栏预设子项一致） */}
+              {!isWorkflow && presets.length > 0 && (
+                <div className="mt-4 flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/80">
+                    {t("form.presetsLabel")}
+                  </span>
+                  {presets.map((p) => (
+                    <Badge
+                      key={p.name}
+                      variant="outline"
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={selectedPreset === p.name || undefined}
+                      title={p.name}
+                      onClick={() => selectPreset(item.id, p.name)}
+                      onDoubleClick={() => {
+                        const presetIgnored = action?.stream === "logcat" && hasValidLogcatFilter(p.values.FILTER) ? ["TAG"] : [];
+                        if (invalidArrayParams(params, p.values, presetIgnored).length) {
+                          selectPreset(item.id, p.name);
+                        } else {
+                          runAction(item.id, { ...p.values });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectPreset(item.id, p.name);
+                        }
+                      }}
+                      className={`cursor-pointer bg-muted/60 font-mono text-[11px] tracking-[0.02em]
+                        hover:border-primary/60 hover:bg-primary/8 ${
+                          selectedPreset === p.name
+                            ? "border-primary/60 bg-primary/10 text-primary"
+                            : ""
+                        }`}
+                    >
+                      {p.name}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              <FieldGroup className="mt-5">
+                <ParamFields params={params} values={values} setValue={setValue} />
+              </FieldGroup>
             </div>
           </div>
-        </footer>
+          {/* 运行杆：抽屉固有条（不随内容滚动），通宽 border-t、底色继承抽屉 bg-popover，
+          与内容零色差；内层 max-w-3xl px-6 与上方字段列对齐。就绪读数 + 击发 */}
+          <footer className="flex shrink-0 border-t">
+            <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-6 py-3">
+              <span
+                className={`font-mono text-[11px] font-semibold uppercase tracking-[0.16em] tabular-nums ${
+                  canRun ? "text-primary" : "text-muted-foreground"
+                }`}
+              >
+                {canRun
+                  ? t("form.ready")
+                  : t("form.armedCount", {
+                      filled: filledCount,
+                      total: params.length,
+                    })}
+              </span>
+              <div className="flex items-center gap-2">
+                {!isWorkflow && (
+                  <Button type="button" variant="outline" disabled={!validArrays} onClick={() => setSaveOpen(true)}>
+                    {t("main.save")}
+                  </Button>
+                )}
+                <Button type="submit" disabled={!canRun}>
+                  <HugeiconsIcon
+                    icon={PlayIcon}
+                    strokeWidth={1.75}
+                    className="size-4"
+                  />
+                  {t("main.run")}
+                </Button>
+              </div>
+            </div>
+          </footer>
+        </form>
         {!isWorkflow && (
           <SavePresetDialog open={saveOpen} onClose={() => setSaveOpen(false)} />
         )}

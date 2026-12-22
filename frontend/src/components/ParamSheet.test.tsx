@@ -162,10 +162,38 @@ describe("ParamSheet — action 形态", () => {
     expect(screen.queryByText("如 fast")).not.toBeInTheDocument();
   });
 
-  it("required 未填时运行按钮禁用", async () => {
+  it("required 未填时按回车也不能运行", async () => {
+    const user = userEvent.setup();
     mount(<ActionSetup />);
-    const runBtn = await screen.findByRole("button", { name: "运行" });
-    expect(runBtn).toBeDisabled();
+    await user.click(await screen.findByLabelText(/网址/));
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "运行" })).toBeDisabled();
+    expect(mockRunAction).not.toHaveBeenCalled();
+  });
+
+  it("在单行字段内按回车提交动作", async () => {
+    const user = userEvent.setup();
+    mount(<ActionSetup />);
+    await user.type(await screen.findByLabelText(/网址/), "https://x.com{Enter}");
+    expect(mockRunAction).toHaveBeenCalledExactlyOnceWith(
+      "a1",
+      expect.objectContaining({ URL: "https://x.com" }),
+    );
+    expect(screen.getByTestId("sheet-probe")).toHaveTextContent("false");
+  });
+
+  it("在多行字段内按回车插入换行", async () => {
+    mockListActions.mockResolvedValue({ actions: [{
+      ...action,
+      params: [{ ...action.params[0], type: "textarea" }],
+    }], errors: [] });
+    const user = userEvent.setup();
+    mount(<ActionSetup />);
+    const field = await screen.findByLabelText(/网址/);
+    await user.type(field, "第一行{Enter}第二行");
+    expect(field).toHaveValue("第一行\n第二行");
+    expect(screen.getByRole("button", { name: "运行" })).toBeEnabled();
+    expect(mockRunAction).not.toHaveBeenCalled();
   });
 
   it("填入必填后运行按钮启用并提交，且点火即关抽屉（主区视图不动）", async () => {
@@ -346,15 +374,20 @@ describe("ParamSheet — workflow 形态", () => {
     expect(screen.getByTestId("view-probe")).toHaveTextContent("workflow-edit");
   });
 
-  it("点运行提交 RunWorkflow 并关闭抽屉（主区切 workflow 视图）", async () => {
+  it.each(["点击运行", "按回车"])("%s提交工作流并关闭抽屉", async (method) => {
     const user = userEvent.setup();
     mount(<WfSetup />);
-    const runBtn = await screen.findByRole("button", { name: "运行" });
-    expect(runBtn).not.toBeDisabled();
-    await user.click(runBtn);
-    expect(mockRunWorkflow).toHaveBeenCalledWith(
+    await user.type(await screen.findByLabelText("消息"), "hello");
+    const runBtn = screen.getByRole("button", { name: "运行" });
+    expect(runBtn).toBeEnabled();
+    if (method === "按回车") {
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(runBtn);
+    }
+    expect(mockRunWorkflow).toHaveBeenCalledExactlyOnceWith(
       "wf1",
-      expect.objectContaining({ MSG: "" }),
+      expect.objectContaining({ MSG: "hello" }),
     );
     expect(screen.getByTestId("sheet-probe")).toHaveTextContent("false");
     expect(screen.getByTestId("view-probe")).toHaveTextContent("workflow");
