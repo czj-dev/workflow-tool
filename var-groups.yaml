@@ -4,6 +4,7 @@ groups:
       keys:
         - USER
         - DOCS
+        - AI_HEADERS
     - name: Docs
       color: cyan
       keys:

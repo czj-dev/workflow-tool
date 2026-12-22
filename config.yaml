@@ -1,3 +1,4 @@
+AI_HEADERS: '{"comate_custom_header":"${COMATE_CUSTOM_HEADER}"}'
 DOCS: ${USER}/Documents
 LOGS_DIR: ${DOCS}/Logs
 OUTPUT_DIR: ${DOCS}/docs
